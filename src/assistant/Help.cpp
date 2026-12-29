@@ -58,7 +58,7 @@ const HelpAnswer& HelpAnswer::get (Topic topic)
         { T::targets,      { "Open Tonal Balance, click the target's name, then From songs", Act::showMixer, "Tonal target" } },
         { T::autoTune,     { "Add Auto-tune to the vocal. It follows your song's key", Act::showMixer, "Add mixer effect" } },
         { T::vocoder,      { "Add Vocoder to the vocal", Act::showMixer, "Add mixer effect" } },
-        { T::altarBoy,     { "Add Altar Boy to the vocal and turn Pitch or Formant. Link moves both", Act::showMixer, "Add mixer effect" } },
+        { T::altarBoy,     { "Add Voice Shifter to the vocal and turn Pitch or Formant. Link moves both", Act::showMixer, "Add mixer effect" } },
         { T::shaper,       { "Add Shaper Cox to a track, then pick a preset or draw a curve", Act::showMixer, "Add mixer effect" } },
         { T::stream,       { "Click Stream at the top right and choose where it goes", Act::none, "Stream mirror" } },
         { T::midi,         { "Plug it in and pick a synth. A to L on your computer keyboard works too", Act::showSound, "" } },

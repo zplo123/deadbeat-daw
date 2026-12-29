@@ -59,6 +59,9 @@ public:
                 lists["genre"].push_back (low (g.name));
         for (const auto* g : { "hip-hop", "hiphop", "boom bap", "dnb", "d&b", "drum and bass", "dubstep", "riddim", "ukg", "garage", "uk garage", "trap", "drill", "house", "deep house", "techno", "lofi", "lo-fi", "reggaeton", "pop", "rock", "phonk", "jersey club", "afrobeat", "afrobeats", "trance", "breakbeat", "rnb", "r&b", "edm" })
             lists["genre"].push_back (g);
+        // Ones there are no beats for, so it hears them and can say so
+        for (const auto* g : { "country", "jazz", "metal", "ska", "salsa", "gospel", "blues", "folk", "samba", "tango", "waltz", "punk", "grunge", "swing", "bossa nova", "new wave" })
+            lists["genre"].push_back (g);
         for (const auto& g : SynthPatch::groups())
             for (const auto& p : g.patches)
                 lists["patch"].push_back (low (p.name));
@@ -269,7 +272,7 @@ private:
         question (T::targets, { "make my own target", "use my own songs as a target", "add a reference track", "make a tonal balance target", "compare to a reference" }, { "targets", "balance target", "reference songs", "target range" });
         question (T::autoTune, { "use autotune", "autotune my vocals", "auto tune my voice", "make the autotune stronger", "get the t pain sound", "tune my vocals", "set the autotune key" }, { "autotune", "auto tune", "auto-tune", "tune knob on autotune", "pitch correction" });
         question (T::vocoder, { "use the vocoder", "make a robot voice", "vocode my voice", "sound like daft punk" }, { "vocoder", "robot voice" });
-        question (T::altarBoy, { "use altar boy", "change the formant", "make my voice deeper with an effect", "link pitch and formant", "make a chipmunk voice", "make a demon voice" }, { "altar boy", "alter boy", "formant", "formant knob", "link button on altar boy" });
+        question (T::altarBoy, { "use voice shifter", "use altar boy", "change the formant", "make my voice deeper with an effect", "link pitch and formant", "make a chipmunk voice", "make a demon voice" }, { "voice shifter", "altar boy", "alter boy", "formant", "formant knob", "link button on voice shifter" });
         question (T::shaper, { "use shaper cox", "use the shaper", "draw a volume shape", "make a gate pattern", "make a half time effect", "do a tape stop" }, { "shaper", "shaper cox", "shaperbox", "shaper presets", "time shaper" });
         question (T::stream, { "stream to discord", "send my audio to obs", "stream my daw", "let discord hear my song", "stream on twitch", "get my sound into obs" }, { "stream mirror", "mirror", "streaming", "mirror button" });
         question (T::midi, { "use my midi keyboard", "connect a midi keyboard", "play notes with my keyboard", "plug in a midi controller", "play notes on my computer keyboard" }, { "midi", "midi keyboard", "typing keyboard" });

@@ -490,7 +490,7 @@ struct MoreEffectTests final : juce::UnitTest
 
         if (secondHalf)
         {
-            beginTest ("OTT does what the original does: these are measurements of it");
+            beginTest ("Smash squeezes three bands from both sides, by measured amounts");
             enum { depth, time, inGain, outGain, up, down, clean, gains, thresholds = gains + 3 };
             const auto change = [] (double hz, double level, int band, std::initializer_list<std::pair<int, float>> more)
             {
@@ -532,7 +532,7 @@ struct MoreEffectTests final : juce::UnitTest
 
         if (secondHalf)
         {
-            beginTest ("Altar Boy: pitch and formant move apart or together, and each mode lands on its notes");
+            beginTest ("Voice Shifter: pitch and formant move apart or together, and each mode lands on its notes");
             // A voice: evenly spaced pushes through a throat that rings at two pitches
             const auto sing = [] (size_t n, double rate, std::function<double (double)> hzAt)
             {

@@ -234,14 +234,14 @@ const EffectInfo& EffectInfo::get (EffectType type)
             { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 3 },
         { "shaper", "Shaper Cox", {
             { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 0 },
-        { "altarBoy", "Altar Boy", {
+        { "altarBoy", "Voice Shifter", {
             { "pitch",    "Pitch",     -12, 12, 0, 0, U::semitones },
             { "formant",  "Formant",   -12, 12, 0, 0, U::semitones },
             { "link",     "Link",      0, 1, 0, 0.5f, U::choice, { "Off", "On" } },
             { "mode",     "Mode",      0, 2, 0, 1, U::choice, { "Transpose", "Quantize", "Robot" } },
             { "drive",    "Drive",     0, 10, 0, 5, U::plain },
             { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 5 },
-        { "ott", "OTT", {
+        { "ott", "Smash", {
             { "depth",       "Depth",       0, 100, 100, 50, U::percent },
             { "time",        "Time",        0, 1000, 100, 100, U::percent },
             { "inGain",      "In gain",     -48, 19, 0, 0, U::dB },

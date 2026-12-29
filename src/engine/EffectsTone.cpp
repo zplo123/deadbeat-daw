@@ -269,7 +269,7 @@ namespace
     };
 
     //==========================================================================
-    // Over the top: three bands, each pushed down from above and up from below, hard. Every number here was measured from Xfer's OTT.
+    // Three bands, each pushed down from above and up from below, hard
     class Ott final : public Effect
     {
     public:

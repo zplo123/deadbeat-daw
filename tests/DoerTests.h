@@ -74,6 +74,14 @@ struct DoerTests final : juce::UnitTest
         expect (say ("more reverb") && strip (bass).effects.size() == 2 && strip (bass).effects[1].values[6] > mix, juce::String ((int) strip (bass).effects.size()));
         expect (say ("take the reverb off") && strip (bass).effects.size() == 1 && strip (bass).effects[0].type == EffectType::ott);
         expect (say ("turn off the ott") && ! strip (bass).effects[0].on);
+        for (const auto& [words, type] : std::vector<std::pair<const char*, EffectType>> { { "add smash to the big growl", EffectType::ott }, { "put smash on the big growl", EffectType::ott }, { "slap a smash on the big growl", EffectType::ott },
+                                                                                        { "add voice shifter to the big growl", EffectType::altarBoy }, { "put a voice shifter on the big growl", EffectType::altarBoy }, { "add altar boy to the big growl", EffectType::altarBoy } })
+        {
+            const auto before = p;
+            const auto had = strip (bass).effects.size();
+            expect (say (words) && strip (bass).effects.size() == had + 1 && strip (bass).effects.back().type == type, words);
+            p = before;
+        }
         const auto cutoff = patchOf (bass).values[(size_t) param::filter (0, param::cutoff)];
         expect (say ("turn down the cutoff on the big growl") && patchOf (bass).values[(size_t) param::filter (0, param::cutoff)] < cutoff);
         expect (say ("sidechain the big growl to the kick") && strip (bass).duck > 0.3);
@@ -110,7 +118,7 @@ struct DoerTests final : juce::UnitTest
         expect (std::any_of (p.song.tracks.begin(), p.song.tracks.end(), [] (const Track& t) { return t.kind == Kind::drums && t.swing > 10; }));
 
         beginTest ("It asks when it has to, and changes nothing until then");
-        for (const auto* odd : { "delete the xylophone", "put a sandwich on the bass", "make a polka beat", "order me a pizza", "set the tempo to 9000" })
+        for (const auto* odd : { "delete the xylophone", "put a sandwich on the bass", "make a polka beat", "give me a bluegrass beat", "order me a pizza", "set the tempo to 9000" })
         {
             const auto before = p.toJson();
             expect (! say (odd) && last.say.isNotEmpty(), odd);

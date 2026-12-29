@@ -131,7 +131,7 @@ std::optional<EffectType> Doer::findEffect (const std::string& words)
     static const std::vector<std::pair<const char*, E>> others {
         { "verb", E::reverb }, { "echo", E::delay }, { "dist", E::distortion }, { "fuzz", E::distortion }, { "overdrive", E::distortion }, { "saturation", E::saturator }, { "comp", E::compressor }, { "compression", E::compressor }, { "eq", E::eq }, { "equalizer", E::eq }, { "equaliser", E::eq },
         { "autotune", E::autoTune }, { "tune", E::autoTune }, { "pitch correction", E::autoTune }, { "bitcrush", E::bitcrusher }, { "bit crusher", E::bitcrusher }, { "low pass", E::filter }, { "lowpass", E::filter }, { "high pass", E::filter }, { "highpass", E::filter }, { "highpass filter", E::filter },
-        { "comb", E::comb }, { "noise gate", E::gate }, { "shaper", E::shaper }, { "shaperbox", E::shaper }, { "alter boy", E::altarBoy }, { "little altar boy", E::altarBoy }, { "ring modulator", E::ringMod }, { "autopan", E::autoPan }, { "panner", E::autoPan }, { "tonal balance", E::tonal }, { "balance", E::tonal },
+        { "comb", E::comb }, { "noise gate", E::gate }, { "shaper", E::shaper }, { "shaperbox", E::shaper }, { "ott", E::ott }, { "altar boy", E::altarBoy }, { "alter boy", E::altarBoy }, { "little altar boy", E::altarBoy }, { "ring modulator", E::ringMod }, { "autopan", E::autoPan }, { "panner", E::autoPan }, { "tonal balance", E::tonal }, { "balance", E::tonal },
         { "loudness", E::loudness }, { "loudness meter", E::loudness }, { "lufs meter", E::loudness }, { "ping pong delay", E::pingPong }, { "tilt", E::tilt }, { "transient shaper", E::transient }, { "clip", E::clipper }, { "impulse", E::convolver }, { "pitch", E::pitchShift }, { "nova", E::dynamicEq }, { "limit", E::limiter } };
     const auto t = text (words);
     if (t.isEmpty())
@@ -592,7 +592,7 @@ Outcome Doer::change (const Request& r, Project& p, const Setting& s)
         {
             const auto type = findEffect (r[Tag::effect]);
             if (! type)
-                return ask ("Which effect?", { { "Reverb", String (r.typed) + " reverb" }, { "Delay", String (r.typed) + " delay" }, { "OTT", String (r.typed) + " ott" }, { "Distortion", String (r.typed) + " distortion" } });
+                return ask ("Which effect?", { { "Reverb", String (r.typed) + " reverb" }, { "Delay", String (r.typed) + " delay" }, { "Smash", String (r.typed) + " smash" }, { "Distortion", String (r.typed) + " distortion" } });
             if (strip == nullptr)
                 return askWhich (r, p);
             if ((int) strip->effects.size() >= tracks::maxEffects)
