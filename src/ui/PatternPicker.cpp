@@ -3,7 +3,7 @@
 namespace deadbeat
 {
 
-namespace { constexpr int cardHeight = 64, titleHeight = 28; }
+namespace { constexpr int cardHeight = 54, titleHeight = 28; }
 
 class PatternPicker::Card final : public juce::Button
 {
@@ -52,30 +52,21 @@ public:
     {
         const auto on = getToggleState();
         const auto area = getLocalBounds().reduced (0, 2);
-        const auto colours = isEmpty ? PatternColours { theme::ink, theme::bone, theme::edge } : getColours (choice.pattern);
-        g.setColour (over && ! on ? colours.fill.brighter (0.08f) : colours.fill);
-        g.fillRect (area);
-        if (! isEmpty)
-        {
-            g.setColour (choice.colour);
-            g.fillRect (area.withWidth (5));
-        }
-        g.setColour (on ? juce::Colours::white : colours.edge);
-        g.drawRect (area, on ? 3 : 1);
+        const auto words = theme::drawKey (g, theme::Key::name, area.toFloat(), on, over);
 
-        auto inside = area.reduced (10, 5);
-        g.setColour (theme::bone);
-        g.setFont (theme::heading (17.0f));
-        g.drawFittedText (isEmpty ? "Empty clip" : choice.name, inside.removeFromTop (17), juce::Justification::centredLeft, 1, 0.7f);
-        g.setFont (theme::typed (11.0f));
-        g.setColour (juce::Colour (0xffcbb8b9));
-        g.drawFittedText (isEmpty ? "Click a track to start one" : choice.where, inside.removeFromBottom (12), juce::Justification::centredLeft, 1, 0.7f);
+        auto inside = area.reduced (9, 5);
+        g.setColour (words);
+        g.setFont (theme::heading (16.0f));
         if (isEmpty)
-            return;
+        {
+            theme::drawIcon (g, "plus", inside.removeFromLeft (16).toFloat().withSizeKeepingCentre (12.0f, 12.0f), words);
+            return g.drawText ("Empty clip", inside.withTrimmedLeft (8), juce::Justification::centredLeft);
+        }
+        g.drawFittedText (choice.name, inside.removeFromTop (16), juce::Justification::centredLeft, 1, 0.7f);
         const juce::Graphics::ScopedSaveState state (g);
         g.reduceClipRegion (inside);
         const auto steps = choice.pattern.kind == Pattern::Kind::audio ? choice.length : choice.pattern.getSteps();
-        drawPattern (g, inside.toFloat().reduced (0.0f, 1.0f), choice.pattern, juce::jmax (1, steps), colours.ink, 0, picker.look);
+        drawPattern (g, inside.toFloat().reduced (0.0f, 1.0f), choice.pattern, juce::jmax (1, steps), words, 0, picker.look);
     }
 
 private:
@@ -125,7 +116,7 @@ void PatternPicker::setProject (const Project& p, const ClipLook& l)
                 continue;
             }
             found.push_back ({ *pattern, clip.length, pattern->name.isNotEmpty() ? pattern->name : track.name,
-                               "Bar " + juce::String (clip.start / stepsPerBar + 1), getTrackColour (tracks::getChannel (track)) });
+                               "Bar " + juce::String (clip.start / stepsPerBar + 1) });
             uses.push_back (1);
         }
 
@@ -188,7 +179,7 @@ void PatternPicker::resized()
 
 void PatternPicker::paint (juce::Graphics& g)
 {
-    g.setColour (theme::bone);
+    g.setColour (theme::ink);
     g.setFont (theme::heading (18.0f));
     g.drawText ("Patterns", getLocalBounds().removeFromTop (titleHeight - 4), juce::Justification::centredLeft);
 }

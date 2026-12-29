@@ -39,6 +39,10 @@ struct TrackSettings
     bool operator== (const TrackSettings&) const = default;
 };
 
+// A list of effects, as projects and mixer presets keep them
+juce::var effectsToVar (const std::vector<EffectSettings>&);
+std::vector<EffectSettings> effectsFromVar (const juce::var&);
+
 // The whole mixer, as the project stores it.
 struct MixerSettings
 {
@@ -98,6 +102,9 @@ public:
     void collectGarbage();
     float takeReduction (std::uint32_t effectId);
     std::shared_ptr<const ShaperScope> getScope (std::uint32_t effectId) const;    // null if it isn't a shaper
+    std::shared_ptr<const SoundScope> getSound (std::uint32_t effectId) const;     // null if it doesn't show what it hears
+    std::shared_ptr<const LoudnessScope> getLoudness (std::uint32_t effectId) const;
+    std::shared_ptr<Effect> find (std::uint32_t effectId) const;
 
 private:
     double rate = 48000.0;
@@ -120,6 +127,7 @@ public:
     void move (const Target&, float position);
     void clear (int numSamples);
     void silence();                                                  // forgets every echo and tail
+    void setNote (int track, float note)    { played[(size_t) track] = note; }    // what a synth is playing, for effects that follow it
     void setKey (int notes)    { songKey = notes; }                  // of the song, for Auto-tune
     void hitKick (int machine, int offset);                          // from a drum machine, this far into what's processed next
 
@@ -165,6 +173,8 @@ private:
     std::array<bool, tracks::count> clean {};             // whether the buffer is known to be empty. Effects write to it even when nothing goes in.
     double rate = 48000.0;
     int songKey = 0xfff;
+    std::array<float, tracks::count> played = [] { std::array<float, tracks::count> n {}; n.fill (-1.0f); return n; }();
+    float noteNow = -1.0f;
     std::array<Channel, tracks::count> channels;
     std::array<juce::AudioBuffer<float>, tracks::count> buffers;
     StereoDelayLine dryLineUp;                            // the same, for everything that skips the sends

@@ -9,7 +9,8 @@ namespace deadbeat
 {
 
 inline constexpr int maxDrums = 4, maxSynths = 12, maxAudio = 12, maxAutomation = 32, stepsPerBar = 16;
-inline constexpr int ticksPerStep = 36, ticksPerBar = ticksPerStep * stepsPerBar;   // fine enough for triplets and every roll
+inline constexpr int ticksPerStep = 36, ticksPerBar = ticksPerStep * stepsPerBar,   // fine enough for triplets and every roll
+                     mostSwing = ticksPerStep / 2;
 
 // Times below are in steps, which are sixteenth notes.
 struct Note
@@ -39,6 +40,13 @@ struct AudioFile
     double stretch = 1.0;                                 // how many times as long it has been made by hand, on top of that
     double clean = 0.0;                                   // how much noise is taken out, up to 1
     double noiseFrom = 0.0, noiseTo = 0.0;                // seconds into the file where there's only noise, or both 0 to find some
+    double pitch = 0.0;                                   // semitones, which leaves its length alone
+    bool tape = false;                                    // stretching it moves its pitch as well
+    bool backwards = false;                               // the whole file, so skip is then from its end
+    double fadeIn = 0.0, fadeOut = 0.0;                   // seconds, at the ends of its clip
+    SoundShape shape;                                     // the parts of it that suit a recording
+
+    static constexpr double maxPitch = 24.0, maxFade = 10.0;
 
     static constexpr double slowest = 0.25, fastest = 4.0;
     double getTempo (double bpm) const                    { return (tempo > 0.0 ? tempo : bpm) * stretch; }
@@ -70,7 +78,7 @@ struct DrumRow
     int get (int step) const                              { return juce::isPositiveAndBelow (step, (int) hits.size()) ? hits[(size_t) step] : 0; }
     void set (int step, int times);
     int getTicks() const                                  { return ticksPerBar / steps; }
-    bool plays (int tick) const;                          // a tick of the pattern
+    bool plays (int tick, int swing = 0) const;           // a tick of the pattern, with every second straight step that many ticks late
     void setSteps (int);                                  // each hit goes to the nearest place on the new grid
     bool isEmpty() const                                  { return hits.empty(); }
     bool operator== (const DrumRow&) const = default;
@@ -113,6 +121,9 @@ struct Track
     juce::String name;
     int slot = 0;                                         // which of the drum machines, synths or audio channels is its own. Audio tracks can share one, for takes that overlap.
     bool off = false;                                     // for automation, which has no place on the mixer to mute it
+    int swing = 0;                                        // for drums, how late every second step is, up to 100 for half a step
+
+    int getSwingTicks() const                             { return (swing * mostSwing + 50) / 100; }
 
     bool operator== (const Track&) const = default;
 };
@@ -155,6 +166,7 @@ struct Song
     std::vector<Section> sections;                        // in order
     int keyRoot = 0;                                      // 0 is C
     bool keyMinor = true;
+    int keyMoved = 0;                                     // how far changes of key have moved the notes in all, so trying lots of keys can't carry them away
 
     // A drum machine and three synths
     static Song starter();
@@ -189,14 +201,19 @@ struct Song
     void repeatSound (std::uint32_t clip, int end);       // with copies of it, up to there
     void stretchSound (std::uint32_t clip, int start, int end, double bpm);       // the same sound, faster or slower
     void setStretch (std::uint32_t clip, double stretch, double bpm);             // to this many times its own length, starting where it does now
+    void turnSound (std::uint32_t clip, double bpm);      // plays the part of it that's heard backwards, or forwards again
     void revertSound (std::uint32_t clip, double bpm);    // all of it, as it was recorded or brought in, in the same place
     void setPatternBars (std::uint32_t pattern, int bars); // a beat is repeated to fill new ones; notes past the new end go, and a clip that was exactly as long stays that way
     void tidy();                                          // after any change: clips that share a pattern get their own, and unused ones go
     juce::String freeName (const juce::String& like) const;        // for a pattern
     juce::String freeTrackName (const juce::String& like) const;
+    juce::String getCopyName (const juce::String& track) const;    // "Synth 1" gives "Synth 2", and "Vocals" gives "Vocals 2"
     int getEnd (bool withMuted) const;                    // in steps, or 0 if there's nothing
     int getBars() const;                                  // up to the end of the last clip that's heard
     bool isInKey (int pitch) const;
+    juce::String getKeyName() const;                      // such as "F# minor"
+    // Every melody, chord and bassline goes with it, unless it was in that key already
+    void changeKey (int root, bool minor, bool moveNotes);
     bool isFree (std::uint32_t track, int start, int length) const;
     double findStep (std::uint32_t pattern, double songStep) const;   // where the song is within a pattern, or -1
 
@@ -210,7 +227,7 @@ using SoundFinder = std::function<SamplePtr (const AudioFile&)>;
 
 struct SongPlan
 {
-    struct Part { size_t pattern; int start, length, offset; std::uint32_t clip; int slot; double trimStart = 0.0, trimEnd = 0.0; };
+    struct Part { size_t pattern; int start, length, offset; std::uint32_t clip; int slot; double trimStart = 0.0, trimEnd = 0.0; int swing = 0; };
 
     // Everything that moves one knob, in the order it happens
     struct Move

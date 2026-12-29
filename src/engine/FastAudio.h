@@ -37,12 +37,11 @@ private:
 class FastAudioType final : public juce::AudioIODeviceType, private juce::AudioIODeviceType::Listener
 {
 public:
-    static constexpr const char* sharedName = "Fast Windows Audio";
-    static constexpr const char* aloneName = "Fast Windows Audio (mic just for Deadbeat)";
+    static constexpr const char* name = "Fast Windows Audio";
     static constexpr int quickBuffer = 128;
-    static bool isFast (const juce::String& type)    { return type.startsWith (sharedName); }
+    static bool isFast (const juce::String& type)    { return type == name; }
 
-    explicit FastAudioType (bool micAlone);
+    FastAudioType();
     ~FastAudioType() override;
 
     void scanForDevices() override;
@@ -57,14 +56,13 @@ private:
 
     struct Found { juce::StringArray names, ids; int first = 0; };
     std::array<Found, 2> found;                          // outputs, then inputs
-    const bool alone;
     std::unique_ptr<juce::AudioIODeviceType> watcher;    // hears about devices coming and going
 };
 
 // The Windows device that FlexASIO's settings file picks, or empty if it leaves it to Windows
 juce::String findFlexAsioDevice (const juce::String& settings, bool input);
 
-// JUCE's usual kinds of device, and the fast ones
+// JUCE's usual kinds of device, and the fast one
 class DeviceManager final : public juce::AudioDeviceManager
 {
 public:

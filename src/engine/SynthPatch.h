@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Effects.h"
 #include <juce_core/juce_core.h>
 #include <array>
 #include <vector>
@@ -19,10 +20,12 @@ namespace param
     constexpr int osc (int index, int which)       { return index * perOsc + which; }
     inline constexpr int sub = numOscs * perOsc, noise = sub + 2, filters = noise + 2, envs = filters + numFilters * perFilter,
                          lfos = envs + numEnvs * perEnv, macros = lfos + numLfos * perLfo, glide = macros + numMacros,
-                         volume = glide + 1, wheel = volume + 1, count = wheel + 1;
+                         volume = glide + 1, wheel = volume + 1, grains = wheel + 1, count = grains + numOscs * 2;
     constexpr int filter (int index, int which)    { return filters + index * perFilter + which; }
     constexpr int env (int index, int which)       { return envs + index * perEnv + which; }
     constexpr int lfo (int index, int which)       { return lfos + index * perLfo + which; }
+    constexpr int grainMotion (int osc)            { return grains + osc * 2; }         // for oscillators playing a graintable
+    constexpr int grainShift (int osc)             { return grains + osc * 2 + 1; }
     constexpr bool isPitch (int p)                 { return p == osc (0, pitch) || p == osc (1, pitch) || p == sub; }
 }
 
@@ -35,18 +38,20 @@ namespace source
 }
 
 struct Choice { const char* key; const char* name; };
-inline constexpr std::array<Choice, 6> waveChoices   { { { "due", "Past due" }, { "pulse", "Pulse" }, { "fold", "Folded" }, { "vowel", "Vowels" }, { "bell", "Bell" }, { "junk", "Scrap metal" } } };
-inline constexpr std::array<Choice, 6> warpChoices   { { { "none", "None" }, { "bend", "Bend" }, { "sync", "Sync" }, { "squeeze", "Squeeze" }, { "crush", "Crush" }, { "fm", "FM" } } };
+inline constexpr std::array<Choice, 12> waveChoices  { { { "due", "Past due" }, { "pulse", "Pulse" }, { "fold", "Folded" }, { "vowel", "Vowels" }, { "bell", "Bell" }, { "junk", "Scrap metal" },
+                                                                 { "growl", "Growl" }, { "yoy", "Yoy" }, { "metal", "Metal" }, { "riddim", "Riddim" }, { "throat", "Throat" }, { "machine", "Machine" } } };
+inline constexpr std::array<Choice, 7> warpChoices   { { { "none", "None" }, { "bend", "Bend" }, { "sync", "Sync" }, { "squeeze", "Squeeze" }, { "crush", "Crush" }, { "fm", "FM" }, { "grain", "Graintable" } } };
 inline constexpr std::array<Choice, 4> routeChoices  { { { "1", "Filter 1" }, { "2", "Filter 2" }, { "both", "Both filters" }, { "none", "No filter" } } };
 inline constexpr std::array<Choice, 3> subChoices    { { { "sine", "Sine" }, { "tri", "Triangle" }, { "square", "Square" } } };
 inline constexpr std::array<Choice, 3> noiseChoices  { { { "hiss", "Hiss" }, { "vinyl", "Vinyl" }, { "rumble", "Rumble" } } };
-inline constexpr std::array<Choice, 7> filterChoices { { { "low", "Low pass" }, { "low24", "Low pass 24" }, { "high", "High pass" }, { "band", "Band pass" }, { "notch", "Notch" }, { "comb", "Comb" }, { "vowel", "Vowel" } } };
+inline constexpr std::array<Choice, 13> filterChoices { { { "low", "Low pass" }, { "low24", "Low pass 24" }, { "high", "High pass" }, { "band", "Band pass" }, { "notch", "Notch" }, { "comb", "Comb (old)" }, { "vowel", "Vowel" },
+                                                                 { "comb+", "Comb +" }, { "comb-", "Comb -" }, { "flange", "Flanger comb" }, { "metal", "Metal comb" }, { "string", "String comb" }, { "throat", "Vowel comb" } } };
 
-struct Wave          { enum { due, pulse, fold, vowel, bell, junk }; };
-struct Warp          { enum { none, bend, sync, squeeze, crush, fm }; };
+struct Wave          { enum { due, pulse, fold, vowel, bell, junk, growl, yoy, metal, riddim, throat, machine }; };
+struct Warp          { enum { none, bend, sync, squeeze, crush, fm, grain }; };
 struct Route         { enum { first, second, both, none }; };
 struct NoiseType     { enum { hiss, vinyl, rumble }; };
-struct FilterType    { enum { low, low24, high, band, notch, comb, vowel }; };
+struct FilterType    { enum { low, low24, high, band, notch, comb, vowel, combPlus, combMinus, combFlange, combMetal, combString, combVowel }; };
 
 // A drawn, repeating shape
 struct LfoShape
@@ -91,6 +96,10 @@ struct SynthPatch
     std::array<juce::String, param::numMacros> macros { "Macro 1", "Macro 2", "Macro 3", "Macro 4" };
     bool mono = false;
     std::vector<Link> links;
+    std::vector<EffectSettings> effects;                          // its own, which come before the ones on its track
+    bool effectsOn = true;
+
+    void renewEffects();                                          // new ids, for a copy that plays beside the one it's from
 
     static std::array<float, param::count> initialValues();
     static const std::vector<SynthPatch>& factory();              // Blank, then each group's in turn
@@ -132,6 +141,11 @@ juce::String linkText (const Link&);                              // how much it
 // What the values mean
 inline float toSeconds (float v)       { return 0.002f + v * v * v * 8.0f; }
 inline float toHz (float v)            { return 20.0f * std::pow (1000.0f, v); }
+inline constexpr float combTuned = 0.37220f;                       // the cutoff that has a comb in tune with the note, once it follows it fully
+inline bool isNewComb (int filter)     { return filter >= FilterType::combPlus; }
+inline bool isTunedComb (int filter)   { return isNewComb (filter) && filter != FilterType::combVowel; }
+inline float toGrainSpeed (float v)    { return 4.0f * v * v; }          // 1 in the middle, and still at the bottom
+inline float combDamping (int filter)  { return filter == FilterType::combString ? 0.30f : filter == FilterType::combMetal ? 0.22f : filter == FilterType::combFlange ? 0.05f : 0.12f; }
 inline int toUnison (float v)          { return 1 + juce::roundToInt (v * 15.0f); }
 inline float toBeats (float v)         { constexpr std::array<float, 9> beats { 16.0f, 8.0f, 4.0f, 2.0f, 1.0f, 0.5f, 1.0f / 3.0f, 0.25f, 0.125f };
                                          return beats[(size_t) juce::jlimit (0, 8, juce::roundToInt (v * 8.0f))]; }

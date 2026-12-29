@@ -151,6 +151,35 @@ namespace
     constexpr std::array<std::array<WaveFunction, 2>, 6> waveFunctions { bothWays<Warp::none>, bothWays<Warp::bend>, bothWays<Warp::sync>,
                                                                          bothWays<Warp::squeeze>, bothWays<Warp::crush>, bothWays<Warp::fm> };
 
+    // Plays part of one grain, from where it's got to
+    template <typename Buffer>
+    void addGrain (const float* a, const float* b, float blend, float time, float speed, float length, float leftGain, float rightGain, Buffer& left, Buffer& right, int from, int to)
+    {
+        const auto two = all (2.0f), three = all (3.0f), size = all ((float) Wavetable::size), part = all (blend);
+        const auto gl = all (leftGain), gr = all (rightGain), scale = all (2.0f / length), step = all (4.0f * speed);
+        auto t = _mm_add_ps (all (time), _mm_mul_ps (all (speed), _mm_setr_ps (0.0f, 1.0f, 2.0f, 3.0f)));
+        for (int i = from; i < to; i += 4, t = _mm_add_ps (t, step))
+        {
+            // Fades in and out so that two of them, half a grain apart, always add up to one
+            const auto along = _mm_mul_ps (t, scale);
+            const auto near = _mm_max_ps (_mm_setzero_ps(), _mm_min_ps (along, _mm_sub_ps (two, along)));
+            const auto window = _mm_mul_ps (_mm_mul_ps (near, near), _mm_sub_ps (three, _mm_mul_ps (two, near)));
+
+            const auto place = _mm_mul_ps (_mm_sub_ps (t, _mm_floor_ps (t)), size);
+            const auto index = _mm_cvttps_epi32 (place);
+            const auto between = _mm_sub_ps (place, _mm_cvtepi32_ps (index));
+            alignas (16) int at[4];
+            _mm_store_si128 (reinterpret_cast<__m128i*> (at), index);
+            const auto read4 = [&] (const float* f)
+            {
+                return lerp (_mm_setr_ps (f[at[0]], f[at[1]], f[at[2]], f[at[3]]), _mm_setr_ps (f[at[0] + 1], f[at[1] + 1], f[at[2] + 1], f[at[3] + 1]), between);
+            };
+            const auto out = _mm_mul_ps (window, lerp (read4 (a), read4 (b), part));
+            _mm_storeu_ps (left.data() + i, _mm_add_ps (_mm_loadu_ps (left.data() + i), _mm_mul_ps (out, gl)));
+            _mm_storeu_ps (right.data() + i, _mm_add_ps (_mm_loadu_ps (right.data() + i), _mm_mul_ps (out, gr)));
+        }
+    }
+
     // Every other sample, without what's too high for the lower rate. The memories last from block to block.
     template <typename Buffer>
     void halveRate (__m128 (&memory)[3][2], Buffer& left, Buffer& right, int numSamples)
@@ -269,13 +298,15 @@ SynthPlan::SynthPlan (const SynthPatch& p)
             lfoUsed[(size_t) (l.source - source::lfos)] = true;
     }
 
-    // A still wave is quicker to play when it's exactly one of the frames, and nobody can hear the difference
+    // A still wave is quicker to play when it's exactly one of the frames. Only places that are all but there already are moved,
+    // as going from frame to frame can be heard while the knob is turned.
     for (int i = 0; i < param::numOscs; ++i)
     {
         table[(size_t) i] = findTable (p, i);
         const auto last = (float) (table[(size_t) i]->getNumFrames() - 1);
-        if (const auto place = param::osc (i, param::pos); ! p.isLinked (place))
-            values[(size_t) place] = std::round (values[(size_t) place] * last) / last;
+        auto& place = values[(size_t) param::osc (i, param::pos)];
+        if (const auto nearest = std::round (place * last); std::abs (place * last - nearest) < 0.01f)
+            place = nearest / last;
     }
 
     for (size_t i = 0; i < lfos.size(); ++i)
@@ -335,8 +366,12 @@ void Synth::prepare (double newRate)
     voices.clear();
     voices.resize (maxVoices + 6);                 // a few spare, for old notes to fade out in
     for (auto& v : voices)
+    {
         for (auto& comb : v.combs)
             comb.assign ((size_t) juce::nextPowerOfTwo ((int) (rate / 20.0) + 8), 0.0f);
+        for (auto& comb : v.tuned)
+            comb.prepare (rate);
+    }
     numNotes = 0;
     lastPitch = -1.0f;
     if (plan == nullptr)
@@ -507,12 +542,25 @@ void Synth::begin (Voice& v, bool fresh)
         v.filters[i] = {};
         v.filters[i].fresh = true;
         v.filters[i].type = plan->filter[i];
-        if (plan->filter[i] == FilterType::comb && plan->on[SynthPatch::filter1 + i])
-            std::fill (v.combs[i].begin(), v.combs[i].end(), 0.0f);
+        if (plan->on[SynthPatch::filter1 + i])
+            clearComb (v, i);
+    }
+    for (auto& g : v.grains)
+    {
+        g.running = false;
+        g.moved = 0.0f;
     }
     v.noise = {};
     v.noiseLevel = juce::square (v.values[param::noise + 1]);
     v.gain = 0.0f;
+}
+
+void Synth::clearComb (Voice& v, size_t i)
+{
+    if (v.filters[i].type == FilterType::comb)
+        std::fill (v.combs[i].begin(), v.combs[i].end(), 0.0f);
+    else if (isNewComb (v.filters[i].type))
+        v.tuned[i].clear();
 }
 
 void Synth::letGo (Voice& v)
@@ -647,6 +695,13 @@ void Synth::work (Voice& v)
 
 void Synth::render (float* left, float* right, int numSamples, double bpm)
 {
+    const Voice* newest = nullptr;
+    for (const auto& v : voices)
+        if (v.active && ! v.cut && (newest == nullptr || v.age > newest->age))
+            newest = &v;
+    if (newest != nullptr)
+        lastNote = newest->pitch + wheelBend;
+
     for (int done = 0; done < numSamples;)
     {
         auto count = juce::jmin (block, numSamples - done);
@@ -712,7 +767,14 @@ void Synth::renderVoice (Voice& v, float* left, float* right, int numSamples, do
         if (plan->on[(size_t) (SynthPatch::osc1 + i)])
         {
             const auto count = send (plan->route[(size_t) i]);
-            renderWave (v, i, *plan->table[(size_t) i], plan->warp[(size_t) i], juce::square (v.values[(size_t) param::osc (i, param::level)]), v.waves[(size_t) i].level, outs.data(), count, numSamples);
+            const auto level = juce::square (v.values[(size_t) param::osc (i, param::level)]);
+            if (plan->warp[(size_t) i] == Warp::grain)
+            {
+                renderGrains (v, i, *plan->table[(size_t) i], level, v.waves[(size_t) i].level, outs.data(), count, numSamples);
+                continue;
+            }
+            v.grains[(size_t) i].running = false;
+            renderWave (v, i, *plan->table[(size_t) i], plan->warp[(size_t) i], level, v.waves[(size_t) i].level, outs.data(), count, numSamples);
         }
     if (plan->on[SynthPatch::sub])
     {
@@ -832,6 +894,95 @@ void Synth::renderWave (Voice& v, int index, const Wavetable& table, int warp, f
     lastLevel = level;
 }
 
+void Synth::renderGrains (Voice& v, int index, const Wavetable& table, float level, float& lastLevel, Stereo* const* outs, int numOuts, int numSamples)
+{
+    auto& w = v.waves[(size_t) index];
+    auto& g = v.grains[(size_t) index];
+    const auto* knobs = v.values.data() + param::osc (index, 0);
+    const auto count = toUnison (knobs[param::unison]);
+    const auto pitch = v.pitch + knobs[param::pitch] * 48.0f - 24.0f + v.bend[(size_t) index];
+    const auto cycles = juce::jmin (0.45f, 440.0f * std::exp2 ((pitch - 69.0f) / 12.0f) / (float) rate);
+    const auto spread = juce::square (knobs[param::detune]) * 100.0f * 0.00057762265f;
+    const auto speed = juce::jmin (0.4f, table.getGrainHz() * std::exp2 ((v.values[(size_t) param::grainShift (index)] - 0.5f) * 4.0f) / (float) rate);
+    const auto detail = Wavetable::levelFor (speed);
+
+    // It goes through the table and back again, starting from the index
+    g.moved = std::fmod (g.moved + toGrainSpeed (v.values[(size_t) param::grainMotion (index)]) * (float) (numSamples / rate) / table.getSeconds(), 2.0f);
+    const auto along = std::fmod (knobs[param::pos] + g.moved, 2.0f);
+    w.place = along > 1.0f ? 2.0f - along : along;
+    const auto at = w.place * (float) (table.getNumFrames() - 1);
+    const auto frame = juce::jlimit (0, table.getNumFrames() - 2, (int) at);
+
+    const auto starting = ! std::exchange (g.running, true);
+    if (starting)
+        g.count.fill (0);
+    if (starting || w.twice)
+        w.numRunning = 0;
+    w.twice = false;
+
+    Stereo sound;
+    juce::FloatVectorOperations::clear (sound.left.data(), padded);
+    juce::FloatVectorOperations::clear (sound.right.data(), padded);
+    const auto volume = 1.0f / std::sqrt ((float) count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto place = count == 1 ? 0.0f : 2.0f * (float) i / (float) (count - 1) - 1.0f;
+        const auto e = place * spread;
+        const auto tuned = juce::jmin (0.49f, cycles * (1.0f + e + e * e * 0.5f));
+        const auto step = (std::uint32_t) ((double) tuned * 4294967296.0);
+        const auto isNew = i >= w.numRunning;
+        const auto before = isNew ? step : w.step[(size_t) i];
+        const auto pan = count == 1 ? 0.0f : knobs[param::width] * ((i & 1) != 0 ? -place : place);
+        const auto left = volume * std::sqrt (1.0f - pan), right = volume * std::sqrt (1.0f + pan);
+        auto& list = g.grains[(size_t) i];
+        auto& number = g.count[(size_t) i];
+        if (isNew)
+            number = 0;
+
+        // Two cycles long, unless the note is so high that too many would sound at once. Either way it stays about as loud.
+        const auto times = tuned / speed;
+        const auto length = Wavetable::getGrainLength (times);
+        const auto loud = table.getGrainGain (frame, times);
+
+        const auto play = [&] (Grain& grain, int from)
+        {
+            const auto* a = table.frame (juce::jmin (grain.frame, table.getNumFrames() - 2), detail);
+            const auto ends = from + (int) std::ceil ((grain.length - grain.time) / speed);
+            addGrain (a, a + Wavetable::stride, grain.blend, grain.time, speed, grain.length, left * grain.volume, right * grain.volume, sound.left, sound.right, from, juce::jmin (numSamples, ends));
+            grain.time += speed * (float) (numSamples - from);
+        };
+        for (int n = 0; n < number; ++n)
+            play (list[(size_t) n], 0);
+
+        // One starts each time the note's cycle comes round
+        const auto perSample = ((double) before + (double) step) * 0.5 / 4294967296.0;
+        const auto phase = (double) w.phase[(size_t) i] / 4294967296.0;
+        const auto total = (std::uint64_t) w.phase[(size_t) i] + (std::uint64_t) (perSample * numSamples * 4294967296.0);
+        const auto rounds = (int) (total >> 32);
+        for (int k = isNew ? 0 : 1; k <= rounds && number < GrainState::most; ++k)
+        {
+            const auto when = k == 0 ? 0.0 : juce::jlimit (0.0, numSamples - 1.0e-6, (k - phase) / perSample);
+            const auto first = (int) std::ceil (when);
+            auto& grain = list[(size_t) number++];
+            grain = { (float) (first - when) * speed, length, loud, at - (float) frame, frame };
+            if (first < numSamples)
+                play (grain, first);
+        }
+        number = (int) (std::remove_if (list.begin(), list.begin() + number, [] (const Grain& x) { return x.time >= x.length; }) - list.begin());
+
+        w.phase[(size_t) i] = (std::uint32_t) total;
+        w.step[(size_t) i] = step;
+    }
+    w.numRunning = count;
+
+    for (int i = 0; i < numOuts; ++i)
+    {
+        addTo (outs[i]->left, sound.left, lastLevel, level, numSamples);
+        addTo (outs[i]->right, sound.right, lastLevel, level, numSamples);
+    }
+    lastLevel = level;
+}
+
 void Synth::renderNoise (Voice& v, Stereo& out, int numSamples)
 {
     const auto level = juce::square (v.values[param::noise + 1]);
@@ -883,7 +1034,7 @@ void Synth::renderFilter (Voice& v, int index, Stereo& in, Stereo& out, int numS
         f.lastRight = right;
         f.drive = drive;
         f.mix = mix;
-        std::fill (v.combs[(size_t) index].begin(), v.combs[(size_t) index].end(), 0.0f);
+        clearComb (v, (size_t) index);
     }
 
     const auto keys = knobs[param::follow] * (v.pitch - 60.0f);
@@ -961,11 +1112,16 @@ void Synth::renderFilter (Voice& v, int index, Stereo& in, Stereo& out, int numS
         f.delay = delay;
         f.feedback = feedback;
     }
+    else if (isTunedComb (type))
+        v.tuned[(size_t) index].run ((Comb::Kind) (type - FilterType::combPlus), hz, knobs[param::reso], combDamping (type), wet.left.data(), wet.right.data(), numSamples);
     else
     {
+        if (type == FilterType::combVowel)           // rings at the note itself, and the cutoff is the shape of the mouth
+            v.tuned[(size_t) index].run (Comb::plus, juce::jmin (top, 440.0f * std::exp2 ((v.pitch + wheelBend - 69.0f) / 12.0f)), knobs[param::reso], combDamping (type), wet.left.data(), wet.right.data(), numSamples);
+
         // Left and right go side by side, with room beside them for the second half of a steeper filter
         const auto k = 1.0f / filterQ (knobs[param::reso]);
-        const auto isVowel = type == FilterType::vowel;
+        const auto isVowel = type == FilterType::vowel || type == FilterType::combVowel;
         float straight = 0.0f, band = 0.0f, low = 0.0f;
         switch (type)
         {
@@ -1035,6 +1191,9 @@ void Synth::report()
 
     for (int i = 0; i < param::count; ++i)
         scope.values[(size_t) i].store (juce::jlimit (0.0f, 1.0f, newest->values[(size_t) i] + (param::isPitch (i) ? (newest->bend[(size_t) (i / param::perOsc)] - wheelBend) / 48.0f : 0.0f)), std::memory_order_relaxed);
+    for (int i = 0; i < param::numOscs; ++i)
+        if (plan->warp[(size_t) i] == Warp::grain && plan->on[(size_t) (SynthPatch::osc1 + i)])
+            scope.values[(size_t) param::osc (i, param::pos)].store (newest->waves[(size_t) i].place, std::memory_order_relaxed);    // where its motion has taken it
     for (size_t i = 0; i < newest->envs.size(); ++i)
         scope.envs[i].store ((float) newest->envs[i].stage + juce::jmin (0.999f, newest->envs[i].along), std::memory_order_relaxed);
     for (size_t i = 0; i < newest->lfoPhase.size(); ++i)

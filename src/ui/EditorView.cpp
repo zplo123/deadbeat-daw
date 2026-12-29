@@ -33,20 +33,26 @@ public:
             Button::mouseDown (e);
     }
 
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isPopupMenu())
+            view.onRename (sound.track, *this);
+    }
+
     void paintButton (juce::Graphics& g, bool over, bool) override
     {
-        g.fillAll (sound.chosen ? theme::oxblood : over ? theme::deep : theme::pane);
-        g.setColour (sound.colour.withMultipliedAlpha (sound.plays || sound.chosen ? 1.0f : 0.35f));
-        g.fillRect (getLocalBounds().removeFromLeft (5));
-        auto area = getLocalBounds().withTrimmedLeft (12).withTrimmedRight (4).reduced (0, 5);
-        g.setColour (theme::faded);
-        g.setFont (theme::typed (11.5f));
-        g.drawFittedText (sound.what, area.removeFromBottom (14), juce::Justification::centredLeft, 1, 0.8f);
-        g.setColour (sound.plays || sound.chosen ? theme::bone : theme::faded);
-        g.setFont (theme::heading (19.0f));
+        const auto block = getLocalBounds().toFloat().reduced (4.0f, 2.0f);
+        const auto words = theme::drawKey (g, theme::Key::name, block, sound.chosen, over, ! sound.plays);
+        auto area = getLocalBounds().withTrimmedLeft (14).withTrimmedRight (4).reduced (0, 5);
+        if (sound.what.isNotEmpty())
+        {
+            g.setColour (sound.chosen ? words : theme::mid);
+            g.setFont (theme::typed (11.5f));
+            g.drawFittedText (sound.what, area.removeFromBottom (14), juce::Justification::centredLeft, 1, 0.8f);
+        }
+        g.setColour (sound.plays || sound.chosen ? words : theme::mid);
+        g.setFont (theme::heading (17.5f));
         g.drawFittedText (sound.name, area, juce::Justification::centredLeft, 1, 0.6f);
-        g.setColour (theme::rule);
-        g.fillRect (0, getHeight() - 1, getWidth(), 1);
     }
 
     Sound sound;
@@ -64,9 +70,8 @@ EditorView::EditorView()
     addAndMakeVisible (viewport);
     setUpButton (*this, addButton, "Add a drum machine, a synth, or an audio track for your mic", [this] { onAdd(); });
     addButton.setTitle ("Add a sound here");
-    addButton.setColour (juce::TextButton::buttonColourId, theme::blood);
     setUpButton (*this, startButton, "Puts an empty clip in the song, ready to fill in", [this] { onStart(); });
-    startButton.setColour (juce::TextButton::buttonColourId, theme::blood);
+    theme::setLit (startButton, true);
     startButton.setVisible (false);
 }
 
@@ -133,14 +138,14 @@ void EditorView::showNothing (const juce::String& why, const juce::String& start
 
 void EditorView::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::pane);
-    g.setColour (theme::edge);
+    g.fillAll (theme::plate);
+    g.setColour (theme::low);
     g.fillRect (listWidth - 1, 0, 1, getHeight());
     if (side != nullptr)
         g.fillRect (side->getX() - 1, 0, 1, getHeight());
     if (nothing.isEmpty())
         return;
-    g.setColour (theme::bone);
+    g.setColour (theme::ink);
     g.setFont (theme::heading (22.0f));
     g.drawFittedText (nothing, middle.withSizeKeepingCentre (middle.getWidth() - 20, 40).translated (0, -34), juce::Justification::centred, 1, 0.6f);
 }

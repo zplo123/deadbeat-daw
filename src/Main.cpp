@@ -11,7 +11,7 @@ namespace deadbeat
 class MainWindow final : public juce::DocumentWindow
 {
 public:
-    explicit MainWindow (juce::PropertiesFile& s) : DocumentWindow ("Deadbeat", theme::desk, allButtons), settings (s)
+    explicit MainWindow (juce::PropertiesFile& s) : DocumentWindow ("Deadbeat", theme::back, allButtons), settings (s)
     {
         theme::frame (*this);
         auto* main = new MainComponent (settings);
@@ -61,6 +61,7 @@ public:
 
     void initialise (const juce::String& commandLine) override
     {
+        theme::keepGraphicsLoaded();
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
 
         juce::PropertiesFile::Options options;

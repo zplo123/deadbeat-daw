@@ -18,10 +18,7 @@ namespace
 
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
-            g.fillAll (down ? theme::red : over ? theme::rule : theme::ink);
-            g.setColour (theme::edge);
-            g.drawRect (getLocalBounds().toFloat(), 1.5f);
-            g.setColour (theme::bone);
+            g.setColour (theme::drawKey (g, theme::Key::name, getLocalBounds().toFloat(), down, over));
             const auto area = getLocalBounds().toFloat().reduced (8.0f, 8.0f);
             juce::Path p;
             for (int i = 0; i <= 40; ++i)
@@ -76,17 +73,27 @@ namespace
                     {
                         const auto key = getKey (p);
                         const auto down = ((held[(size_t) (p / 64)] >> (p % 64)) & 1) != 0;
-                        g.setColour (down ? theme::red : black ? theme::ink : theme::bone);
-                        g.fillRect (key);
-                        g.setColour (theme::ink);
-                        g.drawRect (key, 1.0f);
+                        // Pressed ones are lit, with a gap round them in case the accent is the colour they already were
+                        const auto shape = key.reduced (0.7f, 0.0f).withTrimmedTop (-8.0f);
+                        g.setColour (black ? theme::back : theme::ink);
+                        g.fillRoundedRectangle (shape, theme::round (shape, 2.5f));
+                        if (down)
+                        {
+                            if (! black)
+                            {
+                                g.setColour (theme::back);
+                                g.fillRoundedRectangle (shape.reduced (1.5f), theme::round (shape, 2.0f));
+                            }
+                            g.setColour (theme::accent);
+                            g.fillRoundedRectangle (shape.reduced (4.0f), theme::round (shape, 1.5f));
+                        }
+                        const auto words = down ? theme::onAccent : black ? theme::mid : theme::back;
+                        g.setColour (words);
                         const auto letter = p - typedFrom;
                         if (letter >= 0 && letter < typedKeys.length() && getHeight() >= 46)
                         {
-                            g.setColour (black && ! down ? theme::faded : theme::ink);
                             g.setFont (theme::typed (12.5f));
                             g.drawText (typedKeys.substring (letter, letter + 1), key.withTrimmedBottom (black ? 3.0f : 16.0f), juce::Justification::centredBottom, false);
-                            g.setColour (theme::ink);
                         }
                         if (p % 12 == 0)
                         {
@@ -129,14 +136,11 @@ namespace
         void paint (juce::Graphics& g) override
         {
             const auto area = getLocalBounds().toFloat();
-            g.fillAll (theme::ink);
-            const auto y = 4.0f + (1.0f - (float) getValue()) * (area.getHeight() - 14.0f);
-            g.setColour (theme::red.withAlpha (0.5f));
-            g.fillRect (area.withTop (y + 5.0f));
-            g.setColour (theme::bone);
-            g.fillRect (3.0f, y, area.getWidth() - 6.0f, 6.0f);
-            g.setColour (theme::edge);
-            g.drawRect (area, 1.5f);
+            theme::drawWell (g, area);
+            const auto y = 3.0f + (1.0f - (float) getValue()) * (area.getHeight() - 14.0f);
+            const auto lit = area.withTop (y).reduced (4.0f);
+            g.setColour (theme::accent);
+            g.fillRoundedRectangle (lit, theme::round (lit, 3.0f));
         }
     };
 
@@ -159,13 +163,10 @@ namespace
             {
                 const auto area = getLocalBounds().toFloat().reduced (5.0f, 0.0f);
                 const auto y = area.getCentreY(), middle = area.getCentreX(), x = getX (getValue());
-                g.setColour (theme::edge);
-                g.fillRect (area.getX(), y - 2.0f, area.getWidth(), 4.0f);
-                g.setColour (theme::redText);
-                g.fillRect (juce::jmin (middle, x), y - 3.0f, std::abs (x - middle), 6.0f);
-                g.fillRect (middle - 1.0f, y - 6.0f, 2.0f, 12.0f);
-                g.setColour (theme::bone);
-                g.fillRect (x - 5.0f, y - 8.0f, 10.0f, 16.0f);
+                theme::drawBar (g, area.withSizeKeepingCentre (area.getWidth(), 5.0f), 0.5f, (x - area.getX()) / area.getWidth());
+                g.setColour (theme::low);
+                g.fillRect (middle - 0.5f, y - 5.0f, 1.0f, 10.0f);
+                theme::drawBlock (g, juce::Rectangle<float> (9.0f, 15.0f).withCentre ({ x, y }), theme::accent, theme::back, 5.0f);
             }
 
             float getX (double v) const    { return 5.0f + (float) (v + 1.0) * 0.5f * ((float) getWidth() - 10.0f); }
@@ -184,6 +185,7 @@ namespace
                 const auto i = rows.size();
                 auto& row = rows.emplace_back (Row { std::make_unique<Amount>(), std::make_unique<juce::TextButton> ("X") });
                 addAndMakeVisible (*row.amount);
+                theme::setKind ({ row.remove.get() }, theme::Key::name);
                 setUpButton (*this, *row.remove, {}, [this, i] { face.onEdit ([i] (SynthPatch& p) { if (i < p.links.size()) p.links.erase (p.links.begin() + (std::ptrdiff_t) i); }); });
                 row.amount->onValueChange = [this, i, slider = row.amount.get()]
                 {
@@ -214,25 +216,25 @@ namespace
             for (size_t i = 0; i < rows.size(); ++i)
             {
                 auto row = getLocalBounds().withHeight (rowHeight).translated (0, (int) i * rowHeight).withTrimmedRight (4);
-                rows[i].remove->setBounds (row.removeFromTop (24).removeFromRight (26).reduced (0, 1));
+                rows[i].remove->setBounds (row.removeFromTop (26).removeFromRight (30));
                 rows[i].amount->setBounds (row.removeFromTop (20).withTrimmedRight (54));
             }
         }
 
         void paint (juce::Graphics& g) override
         {
-            g.setColour (theme::bone);
+            g.setColour (theme::ink);
             if (face.patch.links.empty())
             {
                 g.setFont (theme::heading (18.0f));
-                g.drawFittedText ("Nothing yet. Drag a Link button onto any knob.", getLocalBounds().withHeight (50), juce::Justification::topLeft, 2, 1.0f);
+                g.drawFittedText ("Drag onto a knob", getLocalBounds().withHeight (50), juce::Justification::topLeft, 2, 1.0f);
             }
             for (size_t i = 0; i < face.patch.links.size(); ++i)
             {
                 auto row = getLocalBounds().withHeight (rowHeight).translated (0, (int) i * rowHeight).withTrimmedRight (4);
-                g.setColour (theme::edge);
+                g.setColour (theme::low);
                 g.fillRect (row.removeFromBottom (3).withHeight (1));
-                g.setColour (theme::bone);
+                g.setColour (theme::ink);
                 g.setFont (theme::heading (16.0f));
                 g.drawFittedText (describe (face.patch.links[i]), row.removeFromTop (24).withTrimmedRight (30), juce::Justification::centredLeft, 1, 0.75f);
                 g.setFont (theme::typed (13.5f));
@@ -252,12 +254,13 @@ struct SynthView::Parts
 {
     enum class Size { sheet, label };
     struct Heading { juce::String text; juce::Rectangle<int> area; Size size = Size::sheet; };
-    struct Panel { juce::Rectangle<int> area; juce::Colour paper; std::vector<Heading> headings; };
+    struct Panel { juce::Rectangle<int> area; std::vector<Heading> headings; };
 
     explicit Parts (SynthView& v) : view (v), face (v.face), list (face)
     {
         setUpButton (bar, previous, "Previous patch", [this] { view.onStepPatch (-1); });
         setUpButton (bar, patchButton, "Choose a patch", [this] { view.onPatchMenu (patchButton); });
+        theme::setKind ({ &patchButton }, theme::Key::screen);
         setUpButton (bar, next, "Next patch", [this] { view.onStepPatch (1); });
         previous.setTitle ("Previous patch");
         next.setTitle ("Next patch");
@@ -269,7 +272,14 @@ struct SynthView::Parts
         patchButton.setBounds (36, 0, 170, 28);
         next.setBounds (210, 0, 32, 28);
         save.setBounds (248, 0, getButtonWidth (save.getButtonText()), 28);
-        bar.setSize (save.getRight(), 28);
+        effectsButton.setBounds (save.getRight() + 10, 0, getButtonWidth (effectsButton.getButtonText()), 28);
+        setUpButton (bar, effectsButton, {}, [this] { view.showEffects (! effects.isVisible()); });
+        theme::setKind ({ &effectsButton }, theme::Key::toggle);
+        bar.setSize (effectsButton.getRight(), 28);
+        view.addChildComponent (effects);
+        view.addChildComponent (corner);
+        effects.onEdit = [this] (std::function<void (SynthPatch&)> change) { face.onEdit (std::move (change)); };
+        effects.getSound = [this] (std::uint32_t id) { return view.getSound != nullptr ? view.getSound (id) : nullptr; };
 
         for (int i = 0; i < param::numOscs; ++i)
         {
@@ -300,6 +310,21 @@ struct SynthView::Parts
         part (filterOn, "Filter", SynthPatch::filter1);
         filterOn.onClick = [this] { face.onEdit ([on = filterOn.getToggleState(), i = (size_t) (SynthPatch::filter1 + filterTab)] (SynthPatch& p) { p.on[i] = on; }); };
         select (filterType, "Filter type", filterChoices, [this] (SynthPatch& p) -> int& { return p.filter[(size_t) filterTab]; });
+        filterType.onChange = [this]
+        {
+            if (const auto type = filterType.getSelectedId() - 1; type >= 0)
+                face.onEdit ([type, f = filterTab] (SynthPatch& p)
+                {
+                    // A comb starts out in tune with the notes, and leaves the cutoff as it was found for the next type
+                    const auto was = std::exchange (p.filter[(size_t) f], type);
+                    if (isTunedComb (type) && ! isTunedComb (was))
+                    {
+                        p.values[(size_t) param::filter (f, param::cutoff)] = combTuned;
+                        p.values[(size_t) param::filter (f, param::follow)] = 1.0f;
+                        p.values[(size_t) param::filter (f, param::reso)] = juce::jmax (0.6f, p.values[(size_t) param::filter (f, param::reso)]);
+                    }
+                });
+        };
         for (int i = 0; i < param::numFilters; ++i)
             tabs (filterTabs, juce::String (i + 1), "Filter " + juce::String (i + 1), [this, i] { filterTab = i; showTabs(); });
         for (int k = 0; k < param::perFilter; ++k)
@@ -328,17 +353,22 @@ struct SynthView::Parts
             view.addAndMakeVisible (b);
         }
         button (smooth, "Round off the corners", [this] { editLfo ([] (LfoShape& l) { l.smooth = ! l.smooth; }); });
-        button (eachNote, "Start over with every note, instead of following the song", [this] { editLfo ([] (LfoShape& l) { l.perNote = ! l.perNote; }); });
+        button (trigger, {}, [this] { editLfo ([] (LfoShape& l) { l.perNote = true; }); });
+        button (freely, {}, [this] { editLfo ([] (LfoShape& l) { l.perNote = false; }); });
+        trigger.setTitle ("LFO trigger");
+        freely.setTitle ("LFO free");
+        trigger.setConnectedEdges (juce::Button::ConnectedOnRight);
+        freely.setConnectedEdges (juce::Button::ConnectedOnLeft);
 
         for (int i = 0; i < param::numMacros; ++i)
         {
             knob (macroKnobs, param::macros + i);
-            links.push_back (std::make_unique<LinkButton> (face, source::macros + i, "Link"));
+            links.push_back (std::make_unique<LinkButton> (face, source::macros + i, ""));
         }
-        links.push_back (std::make_unique<LinkButton> (face, source::envs, "Link Env 1"));
-        links.push_back (std::make_unique<LinkButton> (face, source::lfos, "Link LFO 1"));
-        links.push_back (std::make_unique<LinkButton> (face, source::velocity, "Link velocity"));
-        links.push_back (std::make_unique<LinkButton> (face, source::wheel, "Link wheel"));
+        links.push_back (std::make_unique<LinkButton> (face, source::envs, "Env 1"));
+        links.push_back (std::make_unique<LinkButton> (face, source::lfos, "LFO 1"));
+        links.push_back (std::make_unique<LinkButton> (face, source::velocity, "Velocity"));
+        links.push_back (std::make_unique<LinkButton> (face, source::wheel, "Wheel"));
         for (auto& l : links)
         {
             l->onDrag = [this] (juce::Point<int> p) { view.drag (p); };
@@ -353,6 +383,7 @@ struct SynthView::Parts
 
         button (chords, "Every note gets its own voice, up to 16", [this] { face.onEdit ([] (SynthPatch& p) { p.mono = false; }); });
         button (oneNote, "Each note takes over from the last. Overlap them to slide.", [this] { face.onEdit ([] (SynthPatch& p) { p.mono = true; }); });
+        theme::setKind ({ &smooth, &trigger, &freely, &chords, &oneNote }, theme::Key::toggle);
         knob (playKnobs, param::glide);
         knob (playKnobs, param::volume);
 
@@ -372,6 +403,7 @@ struct SynthView::Parts
     {
         auto* b = row.add (new juce::TextButton (text));
         setUpButton (view, *b, title, std::move (click));
+        theme::setKind ({ b }, theme::Key::toggle);
         b->setTitle (title);
     }
 
@@ -455,10 +487,14 @@ struct SynthView::Parts
     {
         const auto builtIn = (int) waveChoices.size();
         const auto own = index >= builtIn ? ownTables[index - builtIn] : juce::String();
+        const auto table = own.isEmpty() ? nullptr : TableStore::get().load (own);
+        const auto isSound = table != nullptr && table->isFromSound();
         face.onEdit ([=] (SynthPatch& p)
         {
             p.ownTable[(size_t) osc] = own;
             p.table[(size_t) osc] = own.isEmpty() ? index : 0;
+            if (isSound)
+                p.warp[(size_t) osc] = Warp::grain;
         });
     }
 
@@ -507,14 +543,23 @@ struct SynthView::Parts
         filterPicture.setFilter (filterTab);
         envPicture.setEnvelope (envTab);
         lfoPicture.setLfo (lfoTab);
-        links[param::numMacros]->setSource (source::envs + envTab, "Link Env " + juce::String (envTab + 1));
-        links[param::numMacros + 1]->setSource (source::lfos + lfoTab, "Link LFO " + juce::String (lfoTab + 1));
+        links[param::numMacros]->setSource (source::envs + envTab, "Env " + juce::String (envTab + 1));
+        links[param::numMacros + 1]->setSource (source::lfos + lfoTab, "LFO " + juce::String (lfoTab + 1));
 
         const auto& p = face.patch;
         const auto& lfo = p.lfos[(size_t) lfoTab];
         smooth.setToggleState (lfo.smooth, juce::dontSendNotification);
-        eachNote.setToggleState (lfo.perNote, juce::dontSendNotification);
+        trigger.setToggleState (lfo.perNote, juce::dontSendNotification);
+        freely.setToggleState (! lfo.perNote, juce::dontSendNotification);
         filterOn.setToggleState (p.on[(size_t) (SynthPatch::filter1 + filterTab)], juce::dontSendNotification);
+        // The first kind of comb is only offered where it's already used
+        if (const auto wanted = p.filter[(size_t) filterTab] == FilterType::comb; wanted != (filterType.indexOfItemId (FilterType::comb + 1) >= 0))
+        {
+            filterType.clear (juce::dontSendNotification);
+            for (int i = 0; i < (int) filterChoices.size(); ++i)
+                if (i != FilterType::comb || wanted)
+                    filterType.addItem (filterChoices[(size_t) i].name, i + 1);
+        }
         for (const auto& select : selects)
             select();
         showTables();
@@ -527,6 +572,17 @@ struct SynthView::Parts
             auto& o = oscs[i];
             const auto on = p.on[SynthPatch::osc1 + i];
             o.on.setToggleState (on, juce::dontSendNotification);
+
+            // A graintable has two knobs of its own, in place of the warp's and the width
+            const auto n = (int) i;
+            const auto isGrain = p.warp[i] == Warp::grain;
+            const std::array wanted = isGrain ? std::array { param::osc (n, param::pos), param::grainMotion (n), param::grainShift (n), param::osc (n, param::unison), param::osc (n, param::detune), param::osc (n, param::pitch), param::osc (n, param::level) }
+                                              : std::array { param::osc (n, 0), param::osc (n, 1), param::osc (n, 2), param::osc (n, 3), param::osc (n, 4), param::osc (n, 5), param::osc (n, 6) };
+            for (size_t k = 0; k < o.knobs.size(); ++k)
+                if (o.knobs[k]->getParam() != wanted[k])
+                    o.knobs[k]->setParam (wanted[k]);
+                else if (k == 0)
+                    o.knobs[k]->refresh();
             fade (on, o.table, o.last, o.next, o.warp, o.route, *o.picture);
             fadeAll (on, o.knobs);
         }
@@ -546,7 +602,7 @@ struct SynthView::Parts
         const auto gap = small ? 8 : 12;
         area.reduce (8, 6);
         panels.clear();
-        const auto panel = [this] (juce::Rectangle<int> r, juce::Colour paper) -> Panel& { panels.push_back ({ r, paper, {} }); return panels.back(); };
+        const auto panel = [this] (juce::Rectangle<int> r) -> Panel& { panels.push_back ({ r, {} }); return panels.back(); };
         const auto take = [] (juce::Rectangle<int>& row, juce::Component& c, int width, int space = 6) { c.setBounds (row.removeFromLeft (width)); row.removeFromLeft (space); };
         const auto width = [] (const juce::TextButton& b) { return getButtonWidth (b.getButtonText()); };
         const auto spread = [] (juce::Rectangle<int> row, const std::vector<SynthKnob*>& all)
@@ -578,28 +634,28 @@ struct SynthView::Parts
             auto& o = oscs[i];
             auto r = i == 0 ? row.removeFromLeft ((row.getWidth() - gap) / 2) : row;
             row.removeFromLeft (gap);
-            auto& p = panel (r, theme::pane);
+            auto& p = panel (r);
             r = r.reduced (small ? 10 : 16, 8);
             auto head = header (r);
-            take (head, o.on, 24);
+            take (head, o.on, 28);
             if (small)
             {
                 // The arrows keep their size, and the lists share what's left
-                const auto lists = juce::jmin (282, head.getWidth() - 44);
+                const auto lists = juce::jmin (282, head.getWidth() - 56);
                 o.route.setBounds (head.removeFromRight (lists * 32 / 100).reduced (0, 1));
                 o.warp.setBounds (head.removeFromRight (lists * 31 / 100).reduced (3, 1));
-                o.next.setBounds (head.removeFromRight (22).reduced (0, 1));
+                o.next.setBounds (head.removeFromRight (28).reduced (1, 1));
                 o.table.setBounds (head.removeFromRight (lists - lists * 32 / 100 - lists * 31 / 100).reduced (2, 1));
-                o.last.setBounds (head.removeFromRight (22).reduced (0, 1));
+                o.last.setBounds (head.removeFromRight (28).reduced (1, 1));
                 p.headings.push_back ({ "Osc " + juce::String (i + 1), head });
                 spread (r.removeFromBottom (SynthKnob::height), o.knobs);
                 r.removeFromBottom (6);
                 o.picture->setBounds (r);
                 continue;
             }
-            o.next.setBounds (head.removeFromRight (26).reduced (0, 1));
+            o.next.setBounds (head.removeFromRight (28).reduced (0, 1));
             o.table.setBounds (head.removeFromRight (156).reduced (4, 1));
-            o.last.setBounds (head.removeFromRight (26).reduced (0, 1));
+            o.last.setBounds (head.removeFromRight (28).reduced (0, 1));
             p.headings.push_back ({ "Oscillator " + juce::String (i + 1), head });
             spread (r.removeFromBottom (SynthKnob::height), o.knobs);
             r.removeFromBottom (6);
@@ -612,7 +668,7 @@ struct SynthView::Parts
             o.picture->setBounds (r);
         }
         {
-            auto& p = panel (extras, theme::pane);
+            auto& p = panel (extras);
             extras = extras.reduced (16, 8);
             auto upper = extras.removeFromTop (extras.getHeight() / 2);
             if (small)          // each one's knobs go beside its name
@@ -625,14 +681,14 @@ struct SynthView::Parts
                     spread (r.removeFromRight (2 * SynthKnob::width), *knobRow);
                     r.removeFromRight (6);
                     auto head = r.removeFromTop (30);
-                    take (head, *on, 24);
+                    take (head, *on, 28);
                     p.headings.push_back ({ name, head, Size::label });
                     choice->setBounds (r.removeFromTop (32).withTrimmedTop (4));
                     continue;
                 }
                 auto head = r.removeFromTop (30);
                 r.removeFromTop (juce::jmin (12, r.getHeight() - SynthKnob::height));
-                take (head, *on, 24);
+                take (head, *on, 28);
                 choice->setBounds (head.removeFromRight (86).reduced (0, 1));
                 p.headings.push_back ({ name, head });
                 spread (r.removeFromTop (SynthKnob::height), *knobRow);
@@ -643,10 +699,10 @@ struct SynthView::Parts
         {
             auto r = area.removeFromLeft (third);
             area.removeFromLeft (gap);
-            auto& p = panel (r, theme::pane);
+            auto& p = panel (r);
             r = r.reduced (16, 8);
             auto head = header (r);
-            take (head, filterOn, 24);
+            take (head, filterOn, 28);
             filterType.setBounds (head.removeFromRight (112).reduced (0, 1));
             head.removeFromRight (6);
             for (int i = filterTabs.size(); --i >= 0;)
@@ -659,7 +715,7 @@ struct SynthView::Parts
         {
             auto r = area.removeFromLeft (third);
             area.removeFromLeft (gap);
-            auto& p = panel (r, theme::pane);
+            auto& p = panel (r);
             r = r.reduced (16, 8);
             auto head = header (r);
             links[param::numMacros]->setBounds (head.removeFromRight (88).reduced (0, 1));
@@ -673,7 +729,7 @@ struct SynthView::Parts
         }
         {
             auto r = area;
-            auto& p = panel (r, theme::pane);
+            auto& p = panel (r);
             r = r.reduced (16, 8);
             auto head = header (r);
             links[param::numMacros + 1]->setBounds (head.removeFromRight (88).reduced (0, 1));
@@ -688,13 +744,17 @@ struct SynthView::Parts
             for (int i = 0; i < shapeButtons.size(); ++i)
                 shapeButtons[i]->setBounds (shapesRow.getX() + i * 45, shapesRow.getY(), 42, 30);
             buttons.removeFromTop (5);
-            smooth.setBounds (buttons.removeFromLeft (87).withHeight (30));
-            eachNote.setBounds (buttons.removeFromRight (87).withHeight (30));
+            trigger.setBounds (buttons.removeFromLeft (61).withHeight (30));
+            buttons.removeFromLeft (2);
+            freely.setBounds (buttons.removeFromLeft (45).withHeight (30));
+            smooth.setBounds (buttons.removeFromRight (64).withHeight (30));
             r.removeFromBottom (6);
             lfoPicture.setBounds (r);
         }
 
-        panel (bottom, theme::pane);
+        panel (bottom);
+        effects.setBounds (view.getLocalBounds().withBottom (bottom.getY() - 2));
+        corner.setBounds (view.getLocalBounds().withTop (bottom.getY() - 2).withLeft (bottom.getRight() + 1));
         bottom = bottom.reduced (small ? 10 : 16, small ? 3 : 7);
         auto buttons = bottom.removeFromLeft (104);
         links[param::numMacros + 2]->setBounds (buttons.removeFromTop (buttons.getHeight() / 2 - 2));
@@ -705,7 +765,7 @@ struct SynthView::Parts
         keys.setBounds (bottom);
 
         // What moves the sound
-        auto& movers = panel (side, theme::pane);
+        auto& movers = panel (side);
         side = side.reduced (18, 8);
         movers.headings.push_back ({ "Macros", header (side) });
         spread (side.removeFromTop (SynthKnob::height), macroKnobs);
@@ -713,7 +773,7 @@ struct SynthView::Parts
         for (int i = 0; i < param::numMacros; ++i)
             links[(size_t) i]->setBounds (macroKnobs[(size_t) i]->getBounds().withY (side.getY()).withHeight (26).reduced (3, 0));
         side.removeFromTop (small ? 30 : 34);
-        movers.headings.push_back ({ "What moves what", header (side) });
+        movers.headings.push_back ({ "Matrix", header (side) });
         auto playing = side.removeFromBottom (SynthKnob::height);
         auto ways = playing.removeFromLeft (88);
         chords.setBounds (ways.removeFromTop (32));
@@ -734,7 +794,9 @@ struct SynthView::Parts
 
     juce::Component bar;
     juce::OwnedArray<juce::TextButton> filterTabs, envTabs, lfoTabs;
-    juce::TextButton previous { "<" }, patchButton, next { ">" }, save { "Save as new" };
+    juce::TextButton previous { "<" }, patchButton, next { ">" }, save { "Save as new" }, effectsButton { "Effects" };
+    SynthEffects effects;
+    struct Corner final : juce::Component { void paint (juce::Graphics& g) override { g.fillAll (theme::plate); } } corner;     // hides what's beside the keys while they show
 
     struct Osc
     {
@@ -754,7 +816,7 @@ struct SynthView::Parts
     EnvelopePicture envPicture { face };
     LfoPicture lfoPicture { face };
     juce::OwnedArray<ShapeButton> shapeButtons;
-    juce::TextButton smooth { "Smooth" }, eachNote { "Each note" }, chords { "Chords" }, oneNote { "One note" };
+    juce::TextButton smooth { "Smooth" }, trigger { "Trigger" }, freely { "Free" }, chords { "Chords" }, oneNote { "One note" };
     std::vector<std::unique_ptr<LinkButton>> links;      // the macros, then the envelope, LFO, velocity and wheel
     LinkList list;
     juce::Viewport scroller;
@@ -787,25 +849,78 @@ juce::Component& SynthView::getPatchBar()    { return parts->bar; }
 
 void SynthView::setSynth (const SynthPatch& p, int index)
 {
-    if (synth != index)
+    const auto isSame = std::exchange (synth, index) == index;
+    if (! isSame)
         face.armed = -1;
-    synth = index;
-    face.patch = p;
+    const auto old = std::exchange (face.patch, p);
     if (! face.sounding)
         face.live = p.values;
-    refresh();
+    else if (isSame)                              // so a turned knob shows at once, not when the sound next says where it is
+        for (size_t i = 0; i < face.live.size(); ++i)
+            if (p.values[i] != old.values[i])
+                face.live[i] = juce::jlimit (0.0f, 1.0f, face.live[i] + p.values[i] - old.values[i]);
+    if (! isSame || ! refreshMoved (old))
+        refresh();
+}
+
+// After knobs, links' amounts or an LFO's points have moved, only those are drawn again. False if anything else has changed, or nothing has.
+bool SynthView::refreshMoved (const SynthPatch& old)
+{
+    const auto& now = face.patch;
+    auto same = old;
+    same.values = now.values;
+    same.effects = now.effects;
+    same.effectsOn = now.effectsOn;
+    if (same.links.size() == now.links.size())
+        for (size_t i = 0; i < same.links.size(); ++i)
+            same.links[i].amount = now.links[i].amount;
+    for (size_t i = 0; i < same.lfos.size(); ++i)
+        same.lfos[i].points = now.lfos[i].points;
+    if (same != now || old == now)
+        return false;
+
+    auto& p = *parts;
+    if (old.effects != now.effects || old.effectsOn != now.effectsOn)
+        p.effects.show (now);
+    std::array<bool, param::count> moved {};
+    for (size_t i = 0; i < moved.size(); ++i)
+        moved[i] = old.values[i] != now.values[i];
+    for (size_t i = 0; i < p.oscs.size(); ++i)
+        if (moved[(size_t) param::osc ((int) i, param::pos)] || moved[(size_t) param::osc ((int) i, param::warp)])
+            p.oscs[i].picture->refresh();
+    if (moved[(size_t) param::filter (p.filterTab, param::cutoff)] || moved[(size_t) param::filter (p.filterTab, param::reso)])
+        p.filterPicture.setFilter (p.filterTab);
+    for (int i = 0; i < param::perEnv; ++i)
+        if (moved[(size_t) param::env (p.envTab, i)])
+            p.envPicture.setEnvelope (p.envTab);
+    if (old.lfos != now.lfos)
+        p.lfoPicture.setLfo (p.lfoTab);
+    if (moved[param::wheel])
+        p.wheel.setValue (now.values[param::wheel], juce::dontSendNotification);
+    if (old.links != now.links)
+    {
+        for (size_t i = 0; i < now.links.size(); ++i)
+            if (old.links[i] != now.links[i])
+                moved[(size_t) now.links[i].target] = true;
+        p.list.refresh();
+    }
+    for (auto* k : p.knobs)
+        if (moved[(size_t) k->getParam()])
+            k->refresh();
+    return true;
 }
 
 void SynthView::refresh()
 {
     auto& p = *parts;
     p.patchButton.setButtonText (face.patch.name);
+    p.effects.show (face.patch);
     for (auto* k : p.knobs)
         k->refresh();
     for (auto& o : p.oscs)
         o.picture->refresh();
     for (int i = 0; i < param::numMacros; ++i)
-        p.links[(size_t) i]->setSource (source::macros + i, "Link");
+        p.links[(size_t) i]->setSource (source::macros + i, "");
     p.chords.setToggleState (! face.patch.mono, juce::dontSendNotification);
     p.oneNote.setToggleState (face.patch.mono, juce::dontSendNotification);
     p.wheel.setValue (face.patch.values[param::wheel], juce::dontSendNotification);
@@ -813,17 +928,36 @@ void SynthView::refresh()
     p.showTabs();
 }
 
+void SynthView::setSong (double bpm, int key)    { parts->effects.setSong (bpm, key); }
+
+void SynthView::showEffects (bool shown)
+{
+    auto& p = *parts;
+    p.effects.setVisible (shown);
+    p.effects.toFront (false);
+    p.corner.setVisible (shown);
+    p.corner.toFront (false);
+    p.effectsButton.setToggleState (shown, juce::dontSendNotification);
+    if (shown)
+        face.arm (-1);
+}
+
 void SynthView::update (const SynthScope& scope)
 {
     face.read (scope);
     auto& p = *parts;
-    for (auto* k : p.knobs)
-        k->animate();
-    for (auto& o : p.oscs)
-        o.picture->animate();
-    p.filterPicture.animate();
-    p.envPicture.animate();
-    p.lfoPicture.animate();
+    if (p.effects.isVisible())                    // which covers the rest
+        p.effects.update();
+    else
+    {
+        for (auto* k : p.knobs)
+            k->animate();
+        for (auto& o : p.oscs)
+            o.picture->animate();
+        p.filterPicture.animate();
+        p.envPicture.animate();
+        p.lfoPicture.animate();
+    }
 
     const std::array<std::uint64_t, 2> held { scope.held[0].load(), scope.held[1].load() };
     if (held != p.keys.held)
@@ -862,27 +996,28 @@ void SynthView::paint (juce::Graphics& g)
 {
     for (const auto& p : parts->panels)
     {
-        g.setColour (p.paper);
-        g.fillRect (p.area);
-        g.setColour (theme::rule);
-        g.drawRect (p.area);
+        if (! g.clipRegionIntersects (p.area))             // a knob being turned only needs its own
+            continue;
+        theme::drawPanel (g, p.area.toFloat());
+        if (theme::isMachine())
+            for (const auto x : { p.area.getX() + 8, p.area.getRight() - 8 })
+                for (const auto y : { p.area.getY() + 8, p.area.getBottom() - 8 })
+                    theme::drawScrew (g, juce::Point<int> (x, y).toFloat());
         for (const auto& [text, area, size] : p.headings)
         {
-            g.setColour (theme::bone);
-            g.setFont (theme::heading (size == Parts::Size::label ? 16.0f : 24.0f));
+            g.setColour (size == Parts::Size::label ? theme::mid : theme::ink);
+            g.setFont (theme::heading (size == Parts::Size::label ? 15.0f : 20.0f));
             g.drawText (text, area, juce::Justification::centredLeft, false);
-            g.setColour (theme::red);
-            if (size == Parts::Size::sheet)
-                g.fillRect (p.area.getX() + 16, area.getBottom() + 3, p.area.getWidth() - 32, 2);
         }
     }
 
     const auto count = (int) face.patch.links.size();
     const auto& movers = parts->panels.back();
-    g.setFont (theme::typed (17.0f));
-    g.setColour (theme::bone);
+    if (! g.clipRegionIntersects (movers.area))
+        return;
+    g.setFont (theme::typed (14.0f));
+    g.setColour (theme::mid);
     g.drawText (juce::String (count), movers.headings[1].area, juce::Justification::centredRight, false);
-
 }
 
 void SynthView::paintOverChildren (juce::Graphics& g)
@@ -891,14 +1026,10 @@ void SynthView::paintOverChildren (juce::Graphics& g)
         return;
 
     // Beside the mouse while it's dragged. After a click, over the keyboard, as only knobs matter until then.
-    const auto text = (tag ? juce::String() : juce::String ("Now click a knob for ")) + face.patch.sourceName (face.armed);
+    const auto text = face.patch.sourceName (face.armed);
     const juce::Rectangle<int> size (getButtonWidth (text), 28);
     const auto box = tag ? size.withPosition (*tag + juce::Point (14, 10)).constrainedWithin (getLocalBounds()) : size.withCentre (parts->keys.getBounds().getCentre());
-    g.setColour (theme::bone);
-    g.fillRect (box);
-    g.setColour (theme::redText);
-    g.drawRect (box, 2);
-    g.setColour (theme::ink);
+    g.setColour (theme::drawKey (g, theme::Key::action, box.toFloat(), true, false));
     g.setFont (theme::heading (17.0f));
     g.drawText (text, box, juce::Justification::centred, false);
 }

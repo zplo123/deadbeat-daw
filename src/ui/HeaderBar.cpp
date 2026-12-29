@@ -21,16 +21,15 @@ void Readout::setValue (const juce::String& text)
 
 void Readout::paint (juce::Graphics& g)
 {
-    g.setColour (isMouseOver() && (onClick || onDrag) ? theme::oxblood : theme::pane);
-    g.fillAll();
-    g.setColour (theme::edge);
-    g.drawRect (getLocalBounds().toFloat(), 1.5f);
-    g.setColour (theme::bone);
+    const auto over = isMouseOver() && (onClick || onDrag);
+    theme::drawKey (g, theme::Key::screen, getLocalBounds().toFloat(), false, over);
 
-    auto area = getLocalBounds().reduced (12, 3);
-    g.setFont (theme::heading (14.0f));
-    g.drawText (caption, area.removeFromTop (16), juce::Justification::centredLeft);
-    g.setFont (theme::typed (20.0f));
+    auto area = getLocalBounds().reduced (9, 3);
+    g.setColour (theme::isMachine() ? theme::screenInk.interpolatedWith (theme::screen, 0.3f) : theme::mid);
+    g.setFont (theme::heading (13.5f));
+    g.drawText (caption, area.removeFromTop (14), juce::Justification::centredLeft);
+    g.setColour (theme::screenInk);
+    g.setFont (theme::lettered (theme::isMachine() ? 21.0f : 24.0f));
     g.drawFittedText (value, area, juce::Justification::centredLeft, 1, 0.7f);
 }
 
@@ -93,8 +92,8 @@ void Heartbeat::paint (juce::Graphics& g)
         i == 0 ? line.startNewSubPath (point) : line.lineTo (point);
     }
 
-    g.setColour (theme::red);
-    g.strokePath (line, juce::PathStrokeType (2.5f, juce::PathStrokeType::mitered));
+    g.setColour (theme::accent);
+    g.strokePath (line, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved));
 }
 
 void Stamp::setState (State s)
@@ -111,13 +110,13 @@ void Stamp::mouseUp (const juce::MouseEvent& e)
 
 void Stamp::paint (juce::Graphics& g)
 {
-    const auto area = getLocalBounds().toFloat().reduced (8.0f, 9.0f);
-    g.addTransform (juce::AffineTransform::rotation (-0.04f, area.getCentreX(), area.getCentreY()));
-    g.setColour (state == State::on ? theme::redText : isMouseOver() ? theme::bone : theme::faded);
-    g.drawRect (area, 3.5f);
-    g.drawRect (area.expanded (4.0f), 1.2f);
-    g.setFont (theme::heading (22.0f));
-    g.drawText (state == State::on ? "STREAM MIRROR ON" : state == State::lost ? "STREAM MIRROR LOST" : "STREAM MIRROR OFF", area, juce::Justification::centred);
+    const auto on = state == State::on, over = isMouseOver();
+    const auto ink = theme::drawKey (g, theme::Key::action, getLocalBounds().toFloat(), on, over, state == State::lost);
+    auto area = getLocalBounds().reduced (10, 0);
+    theme::drawIcon (g, "stream", area.removeFromLeft (18).toFloat(), ink);
+    g.setColour (ink);
+    g.setFont (theme::heading (17.0f));
+    g.drawText (state == State::lost ? "Lost" : on ? "Live" : "Stream", area.withTrimmedLeft (6), juce::Justification::centredLeft);
 }
 
 HeaderBar::HeaderBar()
@@ -131,17 +130,19 @@ HeaderBar::HeaderBar()
     setUpButton (*this, clipMode, "Play loops the part of the song you're working on, with every sound that's in it", [this] { onMode (false); });
     setUpButton (*this, songMode, "Play runs the whole playlist", [this] { onMode (true); });
 
-    for (auto* child : std::initializer_list<juce::Component*> { &tempo, &position, &device, &heartbeat, &mirrorStamp })
+    for (auto* child : std::initializer_list<juce::Component*> { &tempo, &key, &position, &device, &heartbeat, &mirrorStamp })
         addAndMakeVisible (child);
 
-    for (auto* readout : { &tempo, &position, &device })
+    for (auto* readout : { &tempo, &key, &position, &device })
         readout->setRepaintsOnMouseActivity (true);
 
-    playButton.setColour (juce::TextButton::buttonColourId, theme::red);
-    playButton.setColour (juce::TextButton::textColourOffId, theme::ink);
-    recordButton.setColour (juce::TextButton::textColourOffId, theme::redText);
-    recordButton.setColour (juce::TextButton::buttonOnColourId, theme::redText);
-    recordButton.setColour (juce::TextButton::textColourOnId, theme::ink);
+    theme::setIcon (playButton, "play");
+    theme::setIcon (stopButton, "stop");
+    theme::setIcon (recordButton, "record");
+    theme::setKind ({ &playButton }, theme::Key::play);
+    theme::setKind ({ &stopButton }, theme::Key::stop);
+    theme::setKind ({ &recordButton }, theme::Key::record);
+    theme::setKind ({ &clipMode, &songMode }, theme::Key::toggle);
     recordButton.onClick = [this] { onRecord(); };
     mirrorStamp.setTitle ("Stream mirror");
     mirrorStamp.setRepaintsOnMouseActivity (true);
@@ -150,6 +151,8 @@ HeaderBar::HeaderBar()
     playButton.onClick = [this] { onPlay(); };
     stopButton.onClick = [this] { onStop(); };
     device.onClick = [this] { onAudioSettings(); };
+    key.onClick = [this] { onKey(); };
+    key.setTitle ("Project key");
     tempo.onDragStart = [this] { bpmAtDragStart = bpm; };
     tempo.onDrag = [this] (int up, bool fine) { if (up != 0) onTempo (bpmAtDragStart + up * (fine ? 0.05 : 0.5)); };
     tempo.onDoubleClick = [this] { typeTempo(); };
@@ -158,6 +161,7 @@ HeaderBar::HeaderBar()
     stopButton.setTooltip ("Stop and go back to the start");
     mirrorStamp.setTooltip ("Send your sound to Discord, OBS or Twitch. Click to choose where");
     tempo.setTooltip ("Drag up or down, hold Shift for fine changes, or double-click to type");
+    key.setTooltip ("Your song's key. Change it and your melodies, chords and basslines move to the new one. Drums and recordings stay as they are");
     device.setTooltip ("Choose your ASIO driver, inputs and buffer size");
 }
 
@@ -195,6 +199,11 @@ void HeaderBar::typeTempo()
 void HeaderBar::setPlaying (bool playing)
 {
     playButton.setButtonText (playing ? "Pause" : "Play");
+    theme::setIcon (playButton, playing ? "pause" : "play");
+    theme::setLit (playButton, playing);
+    isPlaying = playing;
+    if (! playing)
+        moveJaw (0.0f);
 }
 
 void HeaderBar::setMode (bool song)
@@ -216,8 +225,16 @@ void HeaderBar::setRecording (bool on, int countIn, const juce::String& next)
     recordButton.setTooltip (on ? "Stop recording (R)" : next + " (R)");
 }
 
+void HeaderBar::moveJaw (float to)
+{
+    if (std::abs (std::exchange (jaw, to) - to) > 0.01f)
+        repaint (skull);
+}
+
 void HeaderBar::setPosition (double beat)
 {
+    if (isPlaying)
+        moveJaw (juce::jmax (0.0f, 1.0f - 2.5f * (float) (beat - std::floor (beat))));       // it drops on the beat
     if (counting > 0)
         return position.setValue ("In " + juce::String (counting));
 
@@ -226,22 +243,24 @@ void HeaderBar::setPosition (double beat)
     position.setValue (juce::String (step / 16 + 1).paddedLeft ('0', 2) + ":" + juce::String (step % 16 + 1).paddedLeft ('0', 2));
 }
 
+void HeaderBar::setKey (const juce::String& text)       { key.setValue (text); }
 void HeaderBar::setDevice (const juce::String& text)    { device.setValue (text); }
 
 void HeaderBar::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::pane);
-    g.setColour (theme::rule);
-    g.drawRect (getLocalBounds());
-    g.setColour (theme::bone);
-    g.setFont (theme::heading (48.0f));
-    g.drawText ("DEADBEAT", getLocalBounds().withTrimmedLeft (20), juce::Justification::centredLeft);
+    if (! theme::isMachine())                                 // it's on one plate with the tabs there
+        theme::drawPanel (g, getLocalBounds().toFloat(), theme::line, 10.0f);
+    theme::drawSkull (g, skull.toFloat(), jaw);
+    g.setColour (theme::ink);
+    g.setFont (theme::title (logoHeight));
+    g.drawText ("Deadbeat", getLocalBounds().withTrimmedLeft (skull.getRight() + 9), juce::Justification::centredLeft, false);
 }
 
 void HeaderBar::resized()
 {
-    auto area = getLocalBounds().reduced (20, 8);
-    area.removeFromLeft (juce::GlyphArrangement::getStringWidthInt (theme::heading (48.0f), "DEADBEAT") + 24);
+    auto area = getLocalBounds().reduced (16, 9);
+    skull = area.removeFromLeft (36).expanded (0, 2);
+    area.removeFromLeft (9 + juce::GlyphArrangement::getStringWidthInt (theme::title (logoHeight), "Deadbeat") + 18);
 
     const auto place = [&area] (juce::Component& c, int width, int gap)
     {
@@ -249,18 +268,20 @@ void HeaderBar::resized()
         area.removeFromLeft (gap);
     };
 
-    place (fileButton, 58, 6);
-    place (playButton, 82, 6);
-    place (stopButton, 66, 6);
-    place (recordButton, 82, 16);
-    auto modes = area.removeFromLeft (76);
+    place (fileButton, 54, 16);
+    place (playButton, 66, 5);
+    place (stopButton, 46, 5);
+    place (recordButton, 46, 14);
+    auto modes = area.removeFromLeft (112);
     area.removeFromLeft (16);
-    clipMode.setBounds (modes.removeFromTop (modes.getHeight() / 2 - 1));
-    songMode.setBounds (modes.withTrimmedTop (2));
-    place (tempo, 92, -1);
-    place (position, 92, -1);
-    place (device, 186, 16);
-    mirrorStamp.setBounds (area.removeFromRight (200).expanded (0, 2));
+    modes = modes.withSizeKeepingCentre (modes.getWidth(), 32);
+    clipMode.setBounds (modes.removeFromLeft (modes.getWidth() / 2 - 1));
+    songMode.setBounds (modes.withTrimmedLeft (2));
+    place (tempo, 84, 5);
+    place (key, 96, 5);
+    place (position, 78, 5);
+    place (device, 176, 14);
+    mirrorStamp.setBounds (area.removeFromRight (98));
     area.removeFromRight (12);
     heartbeat.setBounds (area);
 }

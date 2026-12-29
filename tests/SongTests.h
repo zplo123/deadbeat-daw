@@ -2,6 +2,7 @@
 
 #include "engine/Engine.h"
 #include "engine/Project.h"
+#include "engine/Writer.h"
 #include <map>
 
 namespace deadbeat
@@ -106,6 +107,75 @@ struct SongTests final : juce::UnitTest
 
     void runTest() override
     {
+        beginTest ("A change of key takes the notes with it");
+        {
+            const auto pitches = [] (const Song& s, size_t i) { std::vector<int> all; for (const auto& n : s.patterns[i].notes) all.push_back (n.pitch); return all; };
+            Song song;
+            const auto part = [&] (std::vector<int> notes, Note::By by)
+            {
+                song.addTrack (Pattern::Kind::notes);
+                song.addClip (song.tracks.back().id, 0, 64);
+                for (const auto pitch : notes)
+                    song.patterns.back().notes.push_back ({ pitch, 0, 4, 80, Note::newId(), by });
+            };
+            using By = Note::By;
+            part ({ 60, 63, 67, 70 }, By::you);
+            part ({ 48, 49, 55 }, By::you);                                 // with one between two notes of the key
+            part ({ 48, 49, 55 }, By::bass);
+
+            auto s = song;
+            s.changeKey (4, true, true);
+            expectEquals (s.getKeyName(), juce::String ("E minor"));
+            expect (pitches (s, 0) == std::vector { 64, 67, 71, 74 } && pitches (s, 1) == std::vector { 52, 53, 59 } && pitches (s, 2) == std::vector { 52, 52, 59 });
+            s.changeKey (0, true, true);
+            expect (pitches (s, 0) == pitches (song, 0));
+
+            s = song;                                                       // the third and seventh are what change
+            s.changeKey (0, false, true);
+            expect (pitches (s, 0) == std::vector { 60, 64, 67, 71 });
+            s = song;
+            s.changeKey (9, true, true);                                    // down is nearer
+            expect (pitches (s, 0) == std::vector { 57, 60, 64, 67 });
+            s = song;
+            s.changeKey (4, true, false);
+            expect (pitches (s, 0) == pitches (song, 0) && s.keyRoot == 4);
+
+            // One that's already in the new key is left there, as when it was written before the key was set
+            s.changeKey (0, true, true);
+            expect (pitches (s, 0) == pitches (song, 0));
+
+            // All the way round the keys, twice each way, and it's where it started
+            s = song;
+            for (int i = 1; i <= 24; ++i)
+            {
+                s.changeKey (i % 12, true, true);
+                expect (std::abs (s.patterns[0].notes[0].pitch - 60) <= 11);
+            }
+            expect (pitches (s, 0) == pitches (song, 0));
+
+            // Everything written lands in every key
+            juce::Random random (9);
+            for (int from = 0; from < 24; ++from)
+                for (int to = 0; to < 24; ++to)
+                {
+                    Song one;
+                    one.keyRoot = from % 12;
+                    one.keyMinor = from < 12;
+                    one.addTrack (Pattern::Kind::notes);
+                    one.addClip (one.tracks.back().id, 0, 64);
+                    Writer w (one, random);
+                    one.patterns.back().notes = w.writeMelody (w.makeProgression (64, Writer::Feel::any), 64, Writer::Pace::any);
+                    one.changeKey (to % 12, to < 12, true);
+                    for (const auto& n : one.patterns.back().notes)
+                        expect (one.isInKey (n.pitch));
+                }
+
+            auto p = Project::fresh();
+            p.song.changeKey (7, false, true);
+            Project back;
+            expect (Project::fromJson (p.toJson(), back).wasOk() && back.song.keyRoot == 7 && ! back.song.keyMinor && back.song.keyMoved == p.song.keyMoved);
+        }
+
         beginTest ("Notes start and stop on their steps, at the right pitch");
         {
             Rig rig;
@@ -290,6 +360,54 @@ struct SongTests final : juce::UnitTest
             expect (found == wanted, "block " + juce::String (block) + ": " + juce::String ((int) found.size()) + " hits, not " + juce::String ((int) wanted.size()));
         }
 
+        beginTest ("Swing holds back every second straight step, rolls and all, and leaves triplets alone");
+        for (const auto percent : { 0, 50, 67, 100 })
+            for (const auto block : { 64, 4096 })
+            {
+                Rig rig;
+                auto kit = std::make_shared<Kit>();
+                for (size_t i = 0; i < 3; ++i)
+                {
+                    auto click = std::make_shared<SampleData>();
+                    click->audio.setSize (1, 1);
+                    click->audio.setSample (0, 0, i == 0 ? 0.1f : i == 1 ? 0.2f : 0.4f);
+                    kit->pads[i].sample = click;
+                }
+                rig.engine.setKit (0, kit);
+                auto& p = rig.pattern (0);
+                for (int step = 0; step < 16; ++step)
+                    p.setHit (0, step, 1);
+                p.rows[1].steps = 12;
+                for (int step = 0; step < 12; ++step)
+                    p.setHit (1, step, 1);
+                p.setHit (2, 6, 2);
+                p.setHit (2, 7, 2);
+                rig.clip (0, 0, 16);
+                for (auto& t : rig.song.tracks)
+                    if (t.kind == Pattern::Kind::drums)
+                        t.swing = percent;
+                rig.engine.setSong (SongPlan::forSong (rig.song));
+                rig.engine.transport.play();
+                rig.run (16, block);
+                std::vector<std::pair<int, int>> found;
+                for (int i = 0; i < (int) rig.audio.size(); ++i)
+                    if (const auto level = juce::roundToInt (rig.audio[(size_t) i] * 10.0f); level != 0)
+                        found.emplace_back (i, level);
+
+                // A step is 6000 samples, or 36 ticks
+                const auto late = percent == 0 ? 0 : percent == 50 ? 9 : percent == 67 ? 12 : 18;
+                std::map<int, int> at;
+                for (int n = 0; n < 16; ++n)    at[n * 6000 + n % 2 * late * 6000 / 36] += 1;
+                for (int n = 0; n < 12; ++n)    at[n * 8000] += 2;
+                for (const auto tick : { 0, (36 + late) / 2, 36 + late, 36 + late + (36 - late) / 2 })
+                    at[36000 + tick * 6000 / 36] += 4;
+                const std::vector<std::pair<int, int>> wanted (at.begin(), at.end());
+                auto same = found.size() == wanted.size();
+                for (size_t i = 0; i < wanted.size() && same; ++i)
+                    same = std::abs (found[i].first - wanted[i].first) <= 1 && found[i].second == wanted[i].second;
+                expect (same, juce::String (percent) + "%, block " + juce::String (block) + ": " + juce::String ((int) found.size()) + " hits, not " + juce::String ((int) wanted.size()));
+            }
+
         beginTest ("Changing a row between straight and triplets keeps the beat");
         {
             DrumRow row;
@@ -367,6 +485,96 @@ struct SongTests final : juce::UnitTest
             expect (p.addTrack (Pattern::Kind::drums) == nullptr && p.song.getFreeSlot (Pattern::Kind::drums) < 0);
             p.song.moveTrack (first, -1);
             expect (p.song.tracks[0].id == first);
+        }
+
+        beginTest ("Duplicating a track copies its sound, effects, clips and moving knobs, and leaves the first one alone");
+        {
+            using Kind = Pattern::Kind;
+            using What = Target::What;
+            Project p = Project::fresh();
+            const auto synth = p.song.findSlot (Kind::notes, 0)->id, beat = p.song.findSlot (Kind::drums, 0)->id;
+            const auto vocal = p.addTrack (Kind::audio, "Vocals")->id;
+            p.addSend (EffectType::reverb);
+            p.synths[0] = SynthPatch::factory ("Rent Money");
+            p.kits[0][2].path = "clap.wav";
+            p.song.find (p.song.findClipNear (beat, 0, 1)->pattern)->setHit (0, 4, 2);
+            auto& voice = p.mixer.tracks[tracks::firstAudio];
+            voice.effects = { EffectSettings (EffectType::autoTune), EffectSettings (EffectType::shaper) };
+            voice.gainDb = -4.0;
+            voice.duck = 0.5;
+            voice.sendDb[0] = -9.0;
+            p.mixer.tracks[(size_t) tracks::getPad (0, 1)].effects = { EffectSettings (EffectType::reverb) };
+            for (const auto start : { 8, 40 })
+            {
+                auto& take = p.song.add (*p.song.findTrack (vocal));
+                take.audio.path = "take.wav";
+                take.audio.seconds = 3.0;
+                take.audio.channel = start == 8 ? tracks::firstAudio : tracks::firstSynth;
+                auto& c = p.song.place (take.id, vocal, start, 16);
+                c.trimEnd = 0.25;
+                c.muted = start == 40;
+            }
+            const auto line = p.song.getLine (vocal, 8, 16)->id;
+            const auto automate = [&] (const juce::String& title, Target target)
+            {
+                const auto id = p.addTrack (Kind::automation, title)->id;
+                auto& curve = p.song.add (*p.song.findTrack (id));
+                curve.target = target;
+                p.song.place (curve.id, id, 0, 64);
+            };
+            automate ("Vocals auto-tune speed", { What::effect, tracks::firstAudio, voice.effects[0].id, 1 });
+            automate ("Synth 1 cutoff", { What::synth, 0, 0, 3 });
+            automate ("Master volume", { What::volume, tracks::master, 0, 0 });
+            p.song.findTrack (beat)->swing = 35;
+            const auto before = p;
+
+            // A voice: under its own lines, through the same effects
+            const auto copy = *p.duplicateTrack (vocal, true);
+            const auto at = [&p] (std::uint32_t id) { return (int) (p.song.findTrack (id) - p.song.tracks.data()); };
+            expect (copy.name == "Vocals 2" && copy.slot == 1 && at (copy.id) == at (line) + 1, copy.name);
+            auto strip = p.mixer.tracks[tracks::firstAudio + 1];
+            expect (strip.effects.size() == 2 && strip.effects[0].id != voice.effects[0].id && strip.effects[1].id != voice.effects[1].id);
+            const auto tuneId = strip.effects[0].id;
+            for (size_t i = 0; i < 2; ++i)
+                strip.effects[i].id = before.mixer.tracks[tracks::firstAudio].effects[i].id;
+            expect (strip == before.mixer.tracks[tracks::firstAudio], "the same effects, levels, sends and sidechain");
+            std::vector<Clip> takes;
+            std::copy_if (p.song.clips.begin(), p.song.clips.end(), std::back_inserter (takes), [&] (const Clip& c) { return c.track == copy.id; });
+            expect (takes.size() == 2 && takes[0].start == 8 && takes[0].trimEnd == 0.25 && ! takes[0].muted && takes[1].muted);
+            expectEquals (p.song.find (takes[0].pattern)->audio.channel, -1, "it plays through the copy's effects");
+            expectEquals (p.song.find (takes[1].pattern)->audio.channel, (int) tracks::firstSynth);
+            expect (p.song.find (takes[0].pattern)->audio.path == "take.wav");
+            const auto countMoves = [&] (const Target& t) { return std::count_if (p.song.patterns.begin(), p.song.patterns.end(), [&] (const Pattern& each) { return each.target == t; }); };
+            expect (countMoves ({ What::effect, tracks::firstAudio + 1, tuneId, 1 }) == 1 && p.song.findSlot (Kind::automation, 3)->name == "Vocals 2 auto-tune speed");
+            expect (p.song.findSlot (Kind::automation, 4) == nullptr, "only its own knobs");
+
+            // A synth and a drum machine
+            const auto bass = *p.duplicateTrack (synth, true);
+            expect (bass.name == "Synth 2" && p.synths[(size_t) bass.slot].name == "Rent Money" && countMoves ({ What::synth, bass.slot, 0, 3 }) == 1);
+            const auto drums = *p.duplicateTrack (beat, true);
+            expect (drums.swing == 35 && p.kits[(size_t) drums.slot] == p.kits[0] && p.song.find (p.song.findClipNear (drums.id, 0, 1)->pattern)->getHit (0, 4) == 2);
+            expect (p.mixer.tracks[(size_t) tracks::getPad (drums.slot, 1)].effects.size() == 1);
+
+            // Changing or removing the copies does nothing to the first ones, and it all saves
+            p.song.tidy();
+            Project again;
+            expect (Project::fromJson (p.toJson(), again).wasOk());
+            expectEquals (again.toJson(), p.toJson());
+            for (const auto id : { copy.id, bass.id, drums.id })
+                p.removeTrack (id);
+            expect (p.song.tracks == before.song.tracks && p.song.clips == before.song.clips && p.mixer == before.mixer && p.kits == before.kits);
+
+            // Without clips there's just the sound
+            const auto empty = *p.duplicateTrack (vocal, false);
+            expect (p.mixer.tracks[tracks::firstAudio + 1].effects.size() == 2 && p.song.clips.size() == before.song.clips.size() && p.song.tracks.size() == before.song.tracks.size() + 1);
+            expect (p.duplicateTrack (p.song.findSlot (Kind::automation, 0)->id, true) == nullptr);
+            while (p.duplicateTrack (empty.id, false) != nullptr) {}
+            expect (p.song.getFreeSlot (Kind::audio) < 0, "until there's no more room");
+
+            Song names;
+            for (const auto* each : { "Synth 1", "Synth 2", "Vocals" })
+                names.addTrack (Kind::notes, each);
+            expect (names.getCopyName ("Synth 1") == "Synth 3" && names.getCopyName ("Vocals (2)") == "Vocals 2" && names.getCopyName ("Bass 808") == "Bass 808 2" && names.getCopyName ("808") == "808 2");
         }
 
         beginTest ("Pausing, jumping and stopping never leave a note hanging");

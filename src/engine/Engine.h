@@ -74,6 +74,8 @@ public:
     float takeTrackPeak (int track)                { return mixer.meters[(size_t) track].take(); }
     float takeReduction (std::uint32_t effectId)   { return planner.takeReduction (effectId); }
     std::shared_ptr<const ShaperScope> getScope (std::uint32_t effectId) const    { return planner.getScope (effectId); }
+    std::shared_ptr<const SoundScope> getSound (std::uint32_t effectId) const     { return planner.getSound (effectId); }
+    std::shared_ptr<const LoudnessScope> getLoudness (std::uint32_t effectId) const    { return planner.getLoudness (effectId); }
 
     // Swaps in new drum sounds. Call from the message thread, like the ones below.
     void setKit (int machine, KitPtr);

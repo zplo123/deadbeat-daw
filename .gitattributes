@@ -1,2 +1,5 @@
 * text=auto
 *.png binary
+*.webp binary
+*.ttf binary
+*.bin binary

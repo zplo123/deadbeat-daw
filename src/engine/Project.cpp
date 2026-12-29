@@ -1,4 +1,5 @@
 #include "Project.h"
+#include <map>
 #include <set>
 
 namespace deadbeat
@@ -105,7 +106,7 @@ namespace
         juce::Array<juce::var> trackList, patterns, clips, sections;
         const auto place = [&song] (std::uint32_t track) { const auto* t = song.findTrack (track); return t != nullptr ? (int) (t - song.tracks.data()) : -1; };
         for (const auto& t : song.tracks)
-            trackList.add (object ({ { "kind", kindKeys[(size_t) t.kind] }, { "name", t.name }, { "slot", t.slot }, { "off", t.off } }));
+            trackList.add (object ({ { "kind", kindKeys[(size_t) t.kind] }, { "name", t.name }, { "slot", t.slot }, { "off", t.off }, { "swing", t.swing } }));
 
         // Patterns are in the order their clips are
         std::vector<const Pattern*> used;
@@ -120,7 +121,8 @@ namespace
             {
                 patterns.add (object ({ { "kind", "audio" }, { "name", p.name }, { "file", p.audio.path }, { "seconds", p.audio.seconds }, { "skip", p.audio.skip }, { "firstSkip", p.audio.firstSkip }, { "stretch", p.audio.stretch },
                                         { "gainDb", p.audio.gainDb }, { "side", p.audio.side }, { "tempo", p.audio.tempo }, { "clean", p.audio.clean },
-                                        { "noiseFrom", p.audio.noiseFrom }, { "noiseTo", p.audio.noiseTo },
+                                        { "noiseFrom", p.audio.noiseFrom }, { "noiseTo", p.audio.noiseTo }, { "pitch", p.audio.pitch }, { "tape", p.audio.tape },
+                                        { "backwards", p.audio.backwards }, { "fadeIn", p.audio.fadeIn }, { "fadeOut", p.audio.fadeOut }, { "shape", p.audio.shape.toVar() },
                                         { "channel", p.audio.channel >= 0 ? tracks::getKey (p.audio.channel) : juce::String() } }));
                 continue;
             }
@@ -168,7 +170,7 @@ namespace
             sections.add (object ({ { "name", s.name }, { "bar", s.bar } }));
 
         return object ({ { "tracks", trackList }, { "patterns", patterns }, { "clips", clips }, { "sections", sections },
-                         { "keyRoot", song.keyRoot }, { "keyMinor", song.keyMinor } });
+                         { "keyRoot", song.keyRoot }, { "keyMinor", song.keyMinor }, { "keyMoved", song.keyMoved } });
     }
 
     // An item of a list, or nothing if a damaged file has no such list or item
@@ -290,6 +292,7 @@ namespace
                 t.slot = free;
             t.name = item["name"].toString();
             t.off = (bool) item["off"];
+            t.swing = t.kind == Kind::drums ? whole (item["swing"], 0, 0, 100) : 0;
             ids.back() = t.id;
             song.tracks.push_back (t);
         }
@@ -377,6 +380,12 @@ namespace
                 p.audio.clean = number (item, "clean", 0.0, 0.0, 1.0);
                 p.audio.noiseFrom = number (item, "noiseFrom", 0.0, 0.0, p.audio.seconds);
                 p.audio.noiseTo = number (item, "noiseTo", 0.0, 0.0, p.audio.seconds);
+                p.audio.pitch = number (item, "pitch", 0.0, -AudioFile::maxPitch, AudioFile::maxPitch);
+                p.audio.tape = (bool) item["tape"];
+                p.audio.backwards = (bool) item["backwards"];
+                p.audio.fadeIn = number (item, "fadeIn", 0.0, 0.0, AudioFile::maxFade);
+                p.audio.fadeOut = number (item, "fadeOut", 0.0, 0.0, AudioFile::maxFade);
+                p.audio.shape = SoundShape::fromVar (item["shape"]);
                 if (const auto channel = tracks::fromKey (item["channel"].toString()); channel >= 0 && tracks::canTakeAudio (channel))
                     p.audio.channel = channel;
             }
@@ -509,6 +518,7 @@ namespace
 
         song.keyRoot = whole (root["keyRoot"], 0, 0, 11);
         song.keyMinor = ! root["keyMinor"].isBool() || (bool) root["keyMinor"];
+        song.keyMoved = whole (root["keyMoved"], 0, -11, 11);
 
         if (format < 7)
         {
@@ -537,20 +547,7 @@ namespace
             item->setProperty ("mute", track.mute);
             item->setProperty ("solo", track.solo);
 
-            juce::Array<juce::var> effects;
-            for (const auto& e : track.effects)
-            {
-                const auto& info = EffectInfo::get (e.type);
-                auto* effect = new juce::DynamicObject();
-                effect->setProperty ("type", info.key);
-                effect->setProperty ("on", e.on);
-                for (size_t i = 0; i < info.params.size(); ++i)
-                    effect->setProperty (info.params[i].key, (double) e.values[i]);
-                if (e.type == EffectType::shaper)
-                    effect->setProperty ("shapers", e.rack.get().toVar());
-                effects.add (juce::var (effect));
-            }
-            item->setProperty ("effects", effects);
+            item->setProperty ("effects", effectsToVar (track.effects));
             list.add (juce::var (item));
         }
         return list;
@@ -575,24 +572,69 @@ namespace
             track.duck = tracks::canDuck (channel) ? number (item, "duck", 0.0, 0.0, 1.0) : 0.0;
             track.mute = (bool) item["mute"];
             track.solo = (bool) item["solo"];
-            track.effects.clear();
-
-            const auto& effects = item["effects"];
-            for (int i = 0; i < juce::jmin (tracks::maxEffects, effects.size()); ++i)
-                if (const auto type = EffectInfo::fromKey (effects[i]["type"].toString()))
-                {
-                    EffectSettings effect (*type);
-                    effect.on = ! effects[i]["on"].isBool() || (bool) effects[i]["on"];
-                    const auto& params = EffectInfo::get (*type).params;
-                    for (size_t p = 0; p < params.size(); ++p)
-                        effect.values[p] = (float) number (effects[i], params[p].key, params[p].initial, params[p].low, params[p].high);
-                    if (*type == EffectType::shaper && effects[i]["shapers"].isArray())
-                        effect.rack.set (ShaperSettings::fromVar (effects[i]["shapers"]));
-                    track.effects.push_back (effect);
-                }
+            track.effects = effectsFromVar (item["effects"]);
         }
         return mixer;
     }
+}
+
+namespace
+{
+    // What an effect is goes under "type", so a knob of that name needs another one
+    const char* getSavedKey (const char* key)    { return juce::StringRef (key) == juce::StringRef ("type") ? "typeKnob" : key; }
+
+    // Before format 14 the knob was written over it. The effect can still be told by the rest of its knobs.
+    std::optional<EffectType> findOverwritten (const juce::var& effect)
+    {
+        if (effect["type"].isString() || effect["type"].isVoid())
+            return {};
+        for (const auto type : { EffectType::distortion, EffectType::filter })
+            if (const auto& params = EffectInfo::get (type).params; std::all_of (params.begin(), params.end(), [&] (const EffectParam& p) { return effect.hasProperty (p.key); }))
+                return type;
+        return {};
+    }
+}
+
+juce::var effectsToVar (const std::vector<EffectSettings>& list)
+{
+    juce::Array<juce::var> effects;
+    for (const auto& e : list)
+    {
+        const auto& info = EffectInfo::get (e.type);
+        auto* effect = new juce::DynamicObject();
+        effect->setProperty ("type", info.key);
+        effect->setProperty ("on", e.on);
+        for (size_t i = 0; i < info.params.size(); ++i)
+            effect->setProperty (getSavedKey (info.params[i].key), (double) e.values[i]);
+        if (e.type == EffectType::shaper)
+            effect->setProperty ("shapers", e.rack.get().toVar());
+        if (e.text.isNotEmpty())
+            effect->setProperty ("text", e.text);
+        effects.add (juce::var (effect));
+    }
+    return effects;
+}
+
+std::vector<EffectSettings> effectsFromVar (const juce::var& effects)
+{
+    std::vector<EffectSettings> list;
+    for (int i = 0; i < juce::jmin (tracks::maxEffects, effects.size()); ++i)
+    {
+        const auto lost = findOverwritten (effects[i]);
+        if (const auto type = lost ? lost : EffectInfo::fromKey (effects[i]["type"].toString()))
+        {
+            EffectSettings effect (*type);
+            effect.on = ! effects[i]["on"].isBool() || (bool) effects[i]["on"];
+            const auto& params = EffectInfo::get (*type).params;
+            for (size_t p = 0; p < params.size(); ++p)
+                effect.values[p] = (float) number (effects[i], lost ? params[p].key : getSavedKey (params[p].key), params[p].initial, params[p].low, params[p].high);
+            if (*type == EffectType::shaper && effects[i]["shapers"].isArray())
+                effect.rack.set (ShaperSettings::fromVar (effects[i]["shapers"]));
+            effect.text = effects[i]["text"].toString().substring (0, 200);
+            list.push_back (effect);
+        }
+    }
+    return list;
 }
 
 const std::array<const char*, numPads> Project::padNames { "Kick", "Snare", "Clap", "Hat", "Open hat", "Perc" };
@@ -645,6 +687,20 @@ juce::String Project::getTrackName (int channel) const
     return "Unused";
 }
 
+MixerSettings Project::getPlayedMixer() const
+{
+    auto played = mixer;
+    for (size_t i = 0; i < juce::jmin (synths.size(), (size_t) maxSynths); ++i)
+    {
+        auto own = synths[i].effects;
+        for (auto& e : own)
+            e.on = e.on && synths[i].effectsOn;
+        auto& all = played.tracks[(size_t) tracks::firstSynth + i].effects;
+        all.insert (all.begin(), own.begin(), own.end());
+    }
+    return played;
+}
+
 Track* Project::addTrack (Pattern::Kind kind, const juce::String& name, const SynthPatch& patch, int start, int length)
 {
     auto* track = song.addTrack (kind, name);
@@ -661,6 +717,7 @@ Track* Project::addTrack (Pattern::Kind kind, const juce::String& name, const Sy
         synths.resize (juce::jmax (synths.size(), slot + 1));
         synths[slot] = patch;
         synths[slot].label.clear();
+        synths[slot].renewEffects();
     }
     song.addClip (track->id, start, length);
     return track;
@@ -713,6 +770,137 @@ void Project::removeSend (int channel)
         t.sendDb[send] = TrackSettings::minDb;
     mixer.tracks[(size_t) channel] = {};
     mixer.sends[send] = false;
+}
+
+const Track* Project::duplicateTrack (std::uint32_t id, bool withClips)
+{
+    using Kind = Pattern::Kind;
+    using What = Target::What;
+    const auto* found = song.findTrack (id);
+    if (found == nullptr || found->kind == Kind::automation)
+        return nullptr;
+    const auto from = *found;
+    const auto* added = song.addTrack (from.kind, song.getCopyName (from.name));
+    if (added == nullptr)
+        return nullptr;
+    const auto to = *added;
+
+    // Under it, and under any other lines of the same recordings
+    song.tracks.pop_back();
+    auto under = song.tracks.begin();
+    for (auto t = song.tracks.begin(); t != song.tracks.end(); ++t)
+        if (t->kind == from.kind && t->slot == from.slot)
+            under = t + 1;
+    song.tracks.insert (under, to);
+
+    if (from.kind == Kind::drums)
+    {
+        kits[(size_t) to.slot] = kits[(size_t) from.slot];
+        song.findTrack (to.id)->swing = from.swing;
+    }
+    if (from.kind == Kind::notes)
+    {
+        const auto patch = (size_t) from.slot < synths.size() ? synths[(size_t) from.slot] : SynthPatch();
+        synths.resize (juce::jmax (synths.size(), (size_t) to.slot + 1));
+        synths[(size_t) to.slot] = patch;
+        synths[(size_t) to.slot].label.clear();
+        synths[(size_t) to.slot].renewEffects();
+    }
+
+    // Its place on the mixer, and each drum's. Effects are told apart by their ids, so the copies need their own.
+    std::map<int, int> channels { { tracks::getChannel (from), tracks::getChannel (to) } };
+    if (from.kind == Kind::drums)
+        for (int pad = 0; pad < numPads; ++pad)
+            channels[tracks::getPad (from.slot, pad)] = tracks::getPad (to.slot, pad);
+    std::map<std::uint32_t, std::uint32_t> effects;
+    for (const auto& [old, now] : channels)
+    {
+        auto& strip = mixer.tracks[(size_t) now] = mixer.tracks[(size_t) old];
+        for (auto& e : strip.effects)
+            e.id = effects[e.id] = EffectSettings::newId();
+    }
+    if (! withClips)
+        return song.findTrack (to.id);
+
+    const auto copyClips = [this] (std::uint32_t source, std::uint32_t onto, const std::function<bool (Pattern&)>& change)
+    {
+        for (const auto& clip : std::vector<Clip> (song.clips))
+        {
+            const auto* pattern = clip.track == source ? song.find (clip.pattern) : nullptr;
+            if (pattern == nullptr)
+                continue;
+            auto copy = *pattern;
+            if (! change (copy))
+                continue;
+            copy.id = Note::newId();
+            for (auto& n : copy.notes)
+                n.id = Note::newId();
+            auto placed = clip;
+            placed.id = Note::newId();
+            placed.pattern = copy.id;
+            placed.track = onto;
+            song.patterns.push_back (std::move (copy));
+            song.clips.push_back (placed);
+        }
+    };
+    copyClips (from.id, to.id, [&] (Pattern& p)
+    {
+        if (p.audio.channel == tracks::getChannel (from))      // sent to where it was going anyway
+            p.audio.channel = -1;
+        return true;
+    });
+
+    // Knobs that move have to move on the copy as well, or it wouldn't sound the same
+    const auto retarget = [&] (Target& t)
+    {
+        if (t.what == What::synth)
+        {
+            if (from.kind != Kind::notes || t.index != from.slot)
+                return false;
+            t.index = to.slot;
+            return true;
+        }
+        if (t.what == What::effect)
+        {
+            const auto effect = effects.find (t.effect);
+            if (effect == effects.end())
+                return false;
+            t.effect = effect->second;
+            if (const auto channel = channels.find (t.index); channel != channels.end())
+                t.index = channel->second;
+            return true;
+        }
+        const auto channel = channels.find (t.index);
+        if (t.what == What::none || channel == channels.end())
+            return false;
+        t.index = channel->second;
+        return true;
+    };
+    for (const auto& mover : std::vector<Track> (song.tracks))
+    {
+        const auto moves = [&] (const Clip& c)
+        {
+            const auto* p = c.track == mover.id ? song.find (c.pattern) : nullptr;
+            auto target = p != nullptr ? p->target : Target();
+            return p != nullptr && retarget (target);
+        };
+        if (mover.kind != Kind::automation || std::none_of (song.clips.begin(), song.clips.end(), moves))
+            continue;
+        const auto name = mover.name.startsWith (from.name + " ") ? to.name + mover.name.substring (from.name.length()) : song.getCopyName (mover.name);
+        auto* copy = song.addTrack (Kind::automation, name);
+        if (copy == nullptr)
+            break;
+        copy->off = mover.off;
+        copyClips (mover.id, copy->id, [&] (Pattern& p)
+        {
+            if (! retarget (p.target))
+                return false;
+            if (p.name == mover.name)
+                p.name = name;
+            return true;
+        });
+    }
+    return song.findTrack (to.id);
 }
 
 void Project::removeTrack (std::uint32_t id)
@@ -781,6 +969,8 @@ juce::String Project::toJson() const
             item->setProperty ("reverse", pad.reverse);
             item->setProperty ("cutsItself", pad.cutsItself);
             item->setProperty ("cutGroup", pad.cutGroup);
+            if (pad.shape != SoundShape())
+                item->setProperty ("shape", pad.shape.toVar());
             padList.add (juce::var (item));
         }
         list.add (padList);
@@ -830,6 +1020,7 @@ juce::Result Project::fromJson (const juce::String& text, Project& project)
         pad.reverse = (bool) item["reverse"];
         pad.cutsItself = ! item["cutsItself"].isBool() || (bool) item["cutsItself"];
         pad.cutGroup = (int) number (item, "cutGroup", pad.cutGroup, 0, PadSettings::maxCutGroup);
+        pad.shape = SoundShape::fromVar (item["shape"]);
     }
 
     loaded.mixer = readMixer (root["mixer"]);

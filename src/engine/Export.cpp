@@ -79,7 +79,7 @@ juce::Result exportSong (const ExportJob& job, const juce::File& file, const std
         if (job.kits[(size_t) i] != nullptr)
             engine->setKit (i, job.kits[(size_t) i]);
     engine->setSong (job.plan);
-    engine->setMixer (job.project.mixer);
+    engine->setMixer (job.project.getPlayedMixer());
     for (size_t i = 0; i < job.project.synths.size(); ++i)
         engine->setSynth ((int) i, job.project.synths[i]);
     engine->prepare (job.sampleRate);

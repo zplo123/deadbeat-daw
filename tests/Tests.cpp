@@ -5,8 +5,14 @@
 #include "ClipTests.h"
 #include "ShaperTests.h"
 #include "ShaperPresetTests.h"
+#include "SoundTests.h"
 #include "MashTests.h"
 #include "MixerTests.h"
+#include "DynamicEqTests.h"
+#include "MeterTests.h"
+#include "GrainTests.h"
+#include "AssistantTests.h"
+#include "DoerTests.h"
 #include "SongTests.h"
 #include "WriterTests.h"
 #include "StudioTests.h"
@@ -353,6 +359,30 @@ struct ProjectTests final : juce::UnitTest
         expect (loaded.kits == saved.kits);
         expect (loaded.kits[0][0].cutsItself && ! loaded.kits[0][5].cutsItself);
 
+        beginTest ("Every knob of every effect is saved, and ones that older versions lost come back");
+        for (const auto& g : EffectGroup::all())
+            for (const auto type : g.types)
+            {
+                const auto& info = EffectInfo::get (type);
+                EffectSettings e (type);
+                e.on = false;
+                for (size_t i = 0; i < info.params.size(); ++i)
+                    e.values[i] = info.params[i].unit == EffectParam::Unit::choice ? info.params[i].high : (info.params[i].low * 3.0f + info.params[i].high) / 4.0f;
+                auto back = effectsFromVar (juce::JSON::parse (juce::JSON::toString (effectsToVar ({ e }))));
+                expectEquals ((int) back.size(), 1, info.name);
+                if (back.size() == 1)
+                {
+                    back[0].id = e.id;
+                    for (size_t i = 0; i < info.params.size(); ++i)
+                        expectWithinAbsoluteError (back[0].values[i], e.values[i], std::abs (e.values[i]) * 1.0e-5f + 1.0e-6f, juce::String (info.name) + " " + info.params[i].label);
+                    expect (back[0].type == type && ! back[0].on, info.name);
+                }
+            }
+        {
+            const auto back = effectsFromVar (juce::JSON::parse (R"([{"type":2.0,"on":true,"drive":31.0,"bite":10.0,"tone":5000.0,"output":-3.0,"mix":80.0},{"type":1.0,"on":true,"cutoff":300.0,"reso":25.0,"drive":0.0,"wobble":0.0,"rate":3.0,"mix":100.0},{"type":1.0},{"type":"reverb"}])"));
+            expect (back.size() == 3 && back[0].type == EffectType::distortion && back[0].values[0] == 2.0f && back[0].values[1] == 31.0f && back[1].type == EffectType::filter && back[1].values[0] == 1.0f && back[1].values[1] == 300.0f && back[2].type == EffectType::reverb);
+        }
+
         beginTest ("Bad files are refused and change nothing");
         for (const auto* text : { "", "not json", "[]", "{}", "{\"app\":\"Other\"}", "{\"app\":\"Deadbeat\",\"format\":99}" })
         {
@@ -372,6 +402,9 @@ static EngineTests engineTests;
 static DrumTests drumTests;
 static ProjectTests projectTests;
 static EffectTests effectTests;
+static DynamicEqTests dynamicEqTests;
+static MeterTests meterTests;
+static GrainTests grainTests;
 static MoreEffectTests moreEffectTests { false }, lastEffectTests { true };
 static RingingTests ringing1 { 0, 3 }, ringing2 { 1, 3 }, ringing3 { 2, 3 };
 static MashTests mash1 { 0, 3 }, mash2 { 1, 3 }, mash3 { 2, 3 };
@@ -380,6 +413,8 @@ static MixerTests mixerTests;
 static SongTests songTests;
 static WriterTests writerTests;
 static ClipTests clipTests;
+static SoundTests soundTests;
+static PictureTests pictures1 { 0 }, pictures2 { 1 }, pictures3 { 2 };
 static ShaperTests shaperTests1 { 0 }, shaperTests2 { 1 }, shaperTests3 { 2 }, shaperTests4 { 3 };
 static ShaperPresetTests shaperPresetTests1 { 0 }, shaperPresetTests2 { 1 };
 
@@ -585,9 +620,9 @@ static int tryModes (const juce::String& in, const juce::String& out, bool fastO
 
     juce::ScopedJuceInitialiser_GUI gui;
     using Mode = juce::WASAPIDeviceMode;
-    const std::array<std::function<juce::AudioIODeviceType*()>, 5> kinds { [] { return juce::AudioIODeviceType::createAudioIODeviceType_WASAPI (Mode::shared); },
+    const std::array<std::function<juce::AudioIODeviceType*()>, 4> kinds { [] { return juce::AudioIODeviceType::createAudioIODeviceType_WASAPI (Mode::shared); },
         [] { return juce::AudioIODeviceType::createAudioIODeviceType_WASAPI (Mode::sharedLowLatency); }, [] { return juce::AudioIODeviceType::createAudioIODeviceType_WASAPI (Mode::exclusive); },
-        [] { return new FastAudioType (false); }, [] { return new FastAudioType (true); } };
+        [] { return new FastAudioType(); } };
     for (size_t k = fastOnly ? 3 : 0; k < kinds.size(); ++k)
     {
         std::unique_ptr<juce::AudioIODeviceType> type (kinds[k]());
@@ -735,8 +770,185 @@ static int tryTreatments (const juce::String& path)
     return 0;
 }
 
+// How close pitching gets to the same thing played at that pitch, or for a recording to its own spectrum moved up or down: --pitch out.txt "take.wav" ...
+struct PitchCheck
+{
+    static constexpr double rate = 48000.0;
+    static std::shared_ptr<SampleData> make (double seconds, const std::function<float (double)>& f)
+    {
+        auto s = std::make_shared<SampleData>();
+        s->rate = rate;
+        s->audio.setSize (1, (int) (seconds * rate));
+        for (int i = 0; i < s->audio.getNumSamples(); ++i)
+            s->audio.setSample (0, i, f (i / rate));
+        return s;
+    }
+
+    // Notes that ring, each a stack of harmonics
+    static std::shared_ptr<SampleData> chords (double ratio)
+    {
+        return make (4.0, [=] (double t)
+        {
+            const auto into = std::fmod (t, 1.0);
+            auto sum = 0.0;
+            for (const auto f : { 110.0, 220.0 * 1.1892, 329.63, 440.0 })
+                for (int h = 1; h <= 12; ++h)
+                    sum += std::sin (2.0 * juce::MathConstants<double>::pi * f * h * ratio * into) / h * std::exp (-into * (1.0 + 0.3 * h));
+            return (float) (0.12 * sum * juce::jmin (1.0, into / 0.002));
+        });
+    }
+
+    // Pulses through three formants, with vibrato and a gap between words
+    static std::shared_ptr<SampleData> voice (double ratio)
+    {
+        auto s = make (4.0, [] (double) { return 0.0f; });
+        auto phase = 0.0;
+        std::array<std::array<double, 2>, 3> state {};
+        const std::array<double, 3> f { 600.0, 1300.0, 2700.0 }, w { 80.0, 110.0, 160.0 };
+        for (int i = 0; i < s->audio.getNumSamples(); ++i)
+        {
+            const auto t = i / rate, word = std::fmod (t, 0.8);
+            phase += ratio * 160.0 * (1.0 + 0.02 * std::sin (2.0 * juce::MathConstants<double>::pi * 5.5 * t) + 0.12 * std::sin (1.7 * t)) / rate;
+            phase -= std::floor (phase);
+            const auto open = phase < 0.6 ? std::pow (std::sin (juce::MathConstants<double>::pi * phase / 0.6), 2.0) * (phase < 0.4 ? 1.0 : (0.6 - phase) / 0.2) : 0.0;
+            auto x = 0.0;
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const auto r = std::exp (-juce::MathConstants<double>::pi * w[k] * ratio / rate), c = 2.0 * r * std::cos (2.0 * juce::MathConstants<double>::pi * f[k] * ratio / rate);
+                const auto y = (1.0 - r) * open + c * state[k][0] - r * r * state[k][1];
+                state[k] = { y, state[k][0] };
+                x += y;
+            }
+            s->audio.setSample (0, i, (float) (0.5 * x * juce::jlimit (0.0, 1.0, juce::jmin (word / 0.01, (0.65 - word) / 0.05))));
+        }
+        return s;
+    }
+
+    // How unlike two spectra are, in dB, over every moment that's loud enough. The first one's can be read at frequencies divided by the ratio.
+    static double compare (const SampleData& a, const SampleData& b, int order, double ratio, int smooth)
+    {
+        const auto size = 1 << order;
+        juce::dsp::FFT fft (order);
+        std::vector<float> x ((size_t) size * 2), y ((size_t) size * 2), w ((size_t) size);
+        for (int i = 0; i < size; ++i)
+            w[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) size);
+        const auto read = [&] (const SampleData& s, int at, std::vector<float>& to)
+        {
+            std::fill (to.begin(), to.end(), 0.0f);
+            for (int i = 0; i < size; ++i)
+                if (juce::isPositiveAndBelow (at + i, s.audio.getNumSamples()))
+                    to[(size_t) i] = s.audio.getSample (0, at + i) * w[(size_t) i];
+            fft.performFrequencyOnlyForwardTransform (to.data(), true);
+        };
+        auto sum = 0.0, count = 0.0;
+        const auto length = juce::jmin (a.audio.getNumSamples(), b.audio.getNumSamples());
+        const auto step = juce::jmax (size / 2, length / 1500);
+        auto loudest = 0.0f;
+        for (int at = 0; at < length - size; at += step)
+            loudest = juce::jmax (loudest, a.audio.getRMSLevel (0, at, size));
+        for (int at = 0; at < length - size; at += step)
+        {
+            if (a.audio.getRMSLevel (0, at, size) < loudest * 0.05f)
+                continue;
+            read (a, at, x);
+            read (b, at, y);
+            const auto top = *std::max_element (x.begin(), x.begin() + size / 2) * 0.002f;
+            const auto last = (int) (juce::jmin (1.0, 10000.0 / (0.5 * a.rate), ratio * 0.95) * size / 2);
+            for (int k = 2; k + smooth < last; k += juce::jmax (1, smooth))
+            {
+                auto p = 0.0f, q = 0.0f;
+                for (int j = 0; j < juce::jmax (1, smooth); ++j)
+                {
+                    const auto place = (k + j) / ratio;
+                    p += juce::square (juce::jmax (top, interpolate (x.data(), size / 2, juce::jmin (place, size * 0.5 - 1.0))));
+                    q += juce::square (juce::jmax (top, y[(size_t) (k + j)]));
+                }
+                sum += std::abs (10.0 * std::log10 (p / q));
+                ++count;
+            }
+        }
+        return sum / juce::jmax (1.0, count);
+    }
+
+    static int run (int argc, char** argv)
+    {
+        const auto shift = [] (const SampleData& s, double ratio, int how)
+        {
+            const auto longer = stretch (s, 1.0 / ratio, {}, how == 1 ? Material::voice : how == 2 ? Material::music : Material::unknown);
+            return resample (*longer, ratio);
+        };
+        const char* ways[] { nullptr, "voice ", "music ", "chosen" };
+        for (const auto semitones : { -7.0, -3.0, 3.0, 7.0, 12.0 })
+        {
+            const auto ratio = std::exp2 (semitones / 12.0);
+            for (const auto isVoice : { true, false })
+            {
+                const auto from = isVoice ? voice (1.0) : chords (1.0), truth = isVoice ? voice (ratio) : chords (ratio);
+                for (int how = 1; how < 4; ++how)
+                {
+                    const auto made = shift (*from, ratio, how);
+                    std::cout << (isVoice ? "voice  " : "chords ") << semitones << " st, " << ways[how] << ": tone " << juce::String (compare (*truth, *made, 12, 1.0, 0), 2)
+                              << " dB off, texture " << juce::String (compare (*truth, *made, 8, 1.0, 3), 2) << " dB off" << std::endl;
+                }
+            }
+        }
+        for (int i = 2; i < argc; ++i)
+        {
+            juce::String error;
+            const auto raw = loadSample (juce::String::fromUTF8 (argv[i]), error, 15.0);
+            if (raw == nullptr || raw->audio.getMagnitude (0, raw->audio.getNumSamples()) < 0.01f)
+                continue;
+            std::cout << raw->name << ", " << raw->getSeconds() << " s" << std::endl;
+            for (const auto semitones : { -4.0, 4.0 })
+                for (int how = 1; how < 4; ++how)
+                {
+                    const auto ratio = std::exp2 (semitones / 12.0), start = juce::Time::getMillisecondCounterHiRes();
+                    const auto made = shift (*raw, ratio, how);
+                    const auto took = juce::Time::getMillisecondCounterHiRes() - start;
+                    std::cout << "  " << semitones << " st, " << ways[how] << ": tone " << juce::String (compare (*raw, *made, 11, ratio, 0), 2) << ", texture " << juce::String (compare (*raw, *made, 9, ratio, 4), 2) << ", " << juce::roundToInt (took) << " ms" << std::endl;
+                }
+        }
+        return 0;
+    }
+};
+
+// Plays a raw stereo float file through one effect: --play ott in.raw out.raw 48000 depth=50 time=20
+static int playThrough (int argc, char** argv)
+{
+    using namespace deadbeat;
+    const auto type = EffectInfo::fromKey (argv[2]);
+    juce::MemoryBlock data;
+    if (! type || ! juce::File (juce::String (argv[3])).loadFileAsData (data))
+        return 1;
+    EffectSettings settings (*type);
+    for (int i = 6; i < argc; ++i)
+    {
+        const juce::String change (argv[i]);
+        const auto& params = EffectInfo::get (*type).params;
+        for (size_t p = 0; p < params.size(); ++p)
+            if (change.upToFirstOccurrenceOf ("=", false, false) == params[p].key)
+                settings.values[p] = change.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
+    }
+    auto effect = Effect::create (*type, juce::String (argv[5]).getDoubleValue());
+    auto* x = static_cast<float*> (data.getData());
+    const auto n = (int) (data.getSize() / 8);
+    std::array<float, 256> l, r;
+    for (int at = 0; at + 256 <= n; at += 256)
+    {
+        for (int i = 0; i < 256; ++i) { l[(size_t) i] = x[2 * (at + i)]; r[(size_t) i] = x[2 * (at + i) + 1]; }
+        effect->process (l.data(), r.data(), 256, settings.values, true, 120.0);
+        for (int i = 0; i < 256; ++i) { x[2 * (at + i)] = l[(size_t) i]; x[2 * (at + i) + 1] = r[(size_t) i]; }
+    }
+    return juce::File (juce::String (argv[4])).replaceWithData (data.getData(), data.getSize()) ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
+    if (argc > 1 && juce::String (argv[1]) == "--pitch")
+        return PitchCheck::run (argc, argv);
+    if (argc > 5 && juce::String (argv[1]) == "--play")
+        return playThrough (argc, argv);
+
     if (argc > 2 && juce::String (argv[1]) == "--treat")
         return tryTreatments (juce::String::fromUTF8 (argv[2]));
 
@@ -757,6 +969,8 @@ int main (int argc, char** argv)
         return bench() + benchSynth();
     if (argc > 3 && juce::String (argv[1]) == "--shapers")
         return measureShaperPresets (juce::String (argv[2]).getIntValue(), juce::String (argv[3]).getIntValue());
+    if (argc > 2 && juce::String (argv[1]) == "--train")
+        return assistant::Trainer().run (juce::File (juce::String (argv[2])), argc > 3 ? juce::String (argv[3]).getIntValue() : 500000);
     if (argc > 1 && juce::String (argv[1]) == "--presets")
         return measurePresets();
 

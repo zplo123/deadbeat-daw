@@ -5,32 +5,49 @@
 namespace deadbeat
 {
 
-Sheet::Sheet (const juce::String& t, juce::Colour b) : title (t), background (b)
+Sheet::Sheet (const juce::String& t) : title (t)
 {
     setTitle (title);
 }
 
-void Sheet::setHeading (const juce::String& text)    { title = text; setTitle (text); repaint(); }
-void Sheet::setNote (const juce::String& text)       { note = text; repaint(); }
-void Sheet::setMessage (const juce::String& text)    { message = text; repaint(); }
+void Sheet::setHeading (const juce::String& text)
+{
+    if (std::exchange (title, text) == text)
+        return;
+    setTitle (text);
+    repaint();
+}
+
+void Sheet::setNote (const juce::String& text)
+{
+    if (std::exchange (note, text) != text)
+        repaint();
+}
+
+void Sheet::setMessage (const juce::String& text)
+{
+    if (std::exchange (message, text) != text)
+        repaint();
+}
 
 juce::Rectangle<int> Sheet::getContent() const
 {
-    return getLocalBounds().reduced (20, 14).withTrimmedTop (46);
+    return getLocalBounds().reduced (16, 10).withTrimmedTop (36);
 }
 
 void Sheet::paint (juce::Graphics& g)
 {
-    g.fillAll (background);
-    g.setColour (theme::rule);
-    g.drawRect (getLocalBounds());
-    auto top = getLocalBounds().reduced (20, 14).removeFromTop (36);
-    g.setColour (theme::red);
-    g.fillRect (top.removeFromBottom (3).withTrimmedBottom (1));
-    g.setColour (theme::bone);
-    g.setFont (theme::typed (16.0f));
+    theme::drawPanel (g, getLocalBounds().toFloat());
+    if (theme::isMachine())
+        for (const auto x : { 8, getWidth() - 8 })
+            for (const auto y : { 8, getHeight() - 8 })
+                theme::drawScrew (g, juce::Point<int> (x, y).toFloat());
+    auto top = getLocalBounds().reduced (16, 10).removeFromTop (28);
+    g.setColour (theme::mid);
+    g.setFont (theme::typed (14.0f));
     g.drawText (note, top, juce::Justification::centredRight);
-    g.setFont (theme::heading (30.0f));
+    g.setColour (theme::ink);
+    g.setFont (theme::heading (23.0f));
     g.drawText (title, top, juce::Justification::centredLeft);
 
     if (message.isNotEmpty())
@@ -54,15 +71,16 @@ void Meter::update (float peak)
 
 void Meter::paint (juce::Graphics& g)
 {
-    const auto area = getLocalBounds();
-    g.setColour (clipHold > 0 ? theme::redText : theme::edge);
-    g.drawRect (area.toFloat(), 1.5f);
-
-    const auto inner = area.reduced (3);
-    const auto lit = juce::roundToInt ((level + 60.0f) / 60.0f * (float) inner.getHeight());
-    g.setColour (theme::red);
-    for (int y = 0; y < lit; y += 7)
-        g.fillRect (inner.getX(), inner.getBottom() - y - 4, inner.getWidth(), 4);
+    // A ladder of thin bars. The top one stays lit for a while after it's been too loud.
+    const auto area = getLocalBounds().toFloat();
+    const auto lit = juce::jlimit (0.0f, 1.0f, (level + 60.0f) / 60.0f) * area.getHeight();
+    juce::RectangleList<float> on, off;
+    for (auto y = area.getBottom() - 3.0f; y >= area.getY(); y -= 5.0f)
+        (area.getBottom() - y <= lit || (clipHold > 0 && y < area.getY() + 5.0f) ? on : off).addWithoutMerging ({ area.getX(), y, area.getWidth(), 3.0f });
+    g.setColour (theme::dim);
+    g.fillRectList (off);
+    g.setColour (theme::accent);
+    g.fillRectList (on);
 }
 
 } // namespace deadbeat

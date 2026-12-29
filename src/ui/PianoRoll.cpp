@@ -5,7 +5,6 @@ namespace deadbeat
 
 namespace
 {
-    const juce::Colour rootRow { 0xff2b080c }, keyRow { 0xff160d0f }, barLine { 0xff7a1f27 }, beatLine { 0xff3d2326 }, stepLine { 0xff201315 };
 
     // In semitones. When staying in key, a chord is every other note of the key instead, so it always fits
     struct Chord { const char* name; std::vector<int> steps; };
@@ -76,9 +75,10 @@ public:
     {
         const auto& p = view.pattern;
         const auto rowHeight = noteArea.getHeight() / (float) view.rows;
+        const auto shades = std::array { theme::back, theme::back.interpolatedWith (theme::ink, 0.07f), theme::back.interpolatedWith (theme::ink, 0.19f) };     // out of key, in key, and the note it's named after
 
         // Bar numbers
-        g.setColour (theme::bone);
+        g.setColour (theme::ink);
         g.setFont (theme::typed (15.0f));
         for (int step = firstStep / stepsPerBar * stepsPerBar; step < firstStep + getStepsShown(); step += stepsPerBar)
             if (step >= firstStep)
@@ -90,40 +90,40 @@ public:
             const auto y = noteArea.getY() + (float) row * rowHeight;
             const juce::Rectangle<float> key (keys.getX(), y, keys.getWidth(), rowHeight), strip (noteArea.getX(), y, noteArea.getWidth(), rowHeight);
 
-            g.setColour (theme::bone);
+            g.setColour (theme::ink);
             g.fillRect (key);
             const auto onC = pitch % 12 == 0;
-            g.setColour (onC || pitch % 12 == 5 ? theme::ink : theme::faded.withAlpha (0.5f));
+            g.setColour (onC || pitch % 12 == 5 ? theme::back : theme::mid.withAlpha (0.5f));
             g.fillRect (key.withTop (key.getBottom() - 1.0f));
             if (isBlackKey (pitch))
             {
-                g.setColour (theme::ink);
+                g.setColour (theme::back);
                 g.fillRect (key.withWidth (key.getWidth() * 0.6f));
             }
             if (pitch == heldKey)
             {
-                g.setColour (theme::red);
+                g.setColour (theme::accent);
                 g.fillRect (key.withWidth (key.getWidth() * (isBlackKey (pitch) ? 0.6f : 1.0f)));
             }
             if (onC)
             {
-                g.setColour (theme::ink);
+                g.setColour (theme::back);
                 g.setFont (theme::typed (13.5f));
                 g.drawText (pitchName (pitch), key.withTrimmedRight (5.0f), juce::Justification::centredRight);
             }
 
-            g.setColour ((pitch - view.song.keyRoot + 120) % 12 == 0 ? rootRow : view.song.isInKey (pitch) ? keyRow : theme::ink);
+            g.setColour (shades[(pitch - view.song.keyRoot + 120) % 12 == 0 ? 2 : view.song.isInKey (pitch) ? 1 : 0]);
             g.fillRect (strip);
-            g.setColour (stepLine);
+            g.setColour (theme::dim);
             g.fillRect (strip.withTop (strip.getBottom() - 1.0f));
         }
 
-        g.setColour (theme::ink);
+        g.setColour (theme::back);
         g.fillRect (volumeArea);
         for (int step = firstStep; step <= firstStep + getStepsShown(); ++step)
         {
             const auto isBar = step % stepsPerBar == 0;
-            g.setColour (isBar ? barLine : step % 4 == 0 ? beatLine : stepLine);
+            g.setColour (isBar ? theme::mid : step % 4 == 0 ? theme::low : theme::dim);
             g.fillRect (toX (step), noteArea.getY(), isBar ? 2.0f : 1.0f, noteArea.getHeight());
         }
 
@@ -135,10 +135,10 @@ public:
                 for (const auto& n : view.others)
                 {
                     const auto area = getArea (n).reduced (0.5f, 1.0f);
-                    g.setColour (juce::Colour (0xff3a2b2d));
-                    g.fillRect (area);
-                    g.setColour (juce::Colour (0xff8b7577));
-                    g.drawRect (area, 1.0f);
+                    g.setColour (theme::back);
+                    g.fillRoundedRectangle (area, theme::round (area, 3.0f));
+                    g.setColour (theme::low);
+                    g.drawRoundedRectangle (area.reduced (0.5f), theme::round (area, 3.0f), 1.0f);
                 }
 
             for (const auto& n : p.notes)
@@ -146,16 +146,21 @@ public:
                 const auto area = getArea (n);
                 const auto chosen = view.selected.contains (n.id);
                 const auto live = playing && head >= n.start && head < n.start + n.length;
-                g.setColour (theme::ink);
-                g.fillRect (area);
-                const auto inside = area.reduced (1.0f);
-                g.setColour (getColour (n, chosen, live));
-                g.fillRect (inside);
-                g.setColour (chosen ? theme::faded : juce::Colour (0xff7d0b13));
-                g.fillRect (inside.withLeft (inside.getRight() - juce::jmin (5.0f, inside.getWidth() * 0.3f)));
+                const auto lit = chosen || live;
+                const auto inside = area.reduced (1.0f), box2 = inside.reduced (theme::stroke * 0.5f);
+                const auto corner = theme::round (box2, 3.0f);
+                g.setColour (theme::back);                           // so it stands out from what's behind
+                g.fillRoundedRectangle (area, theme::round (area, 3.5f));
+                g.setColour (lit ? theme::accent : theme::back.interpolatedWith (theme::ink, 0.12f + 0.3f * (float) n.volume * 0.01f));
+                g.fillRoundedRectangle (box2, corner);
+                g.setColour (lit ? theme::accent : theme::ink);
+                g.drawRoundedRectangle (box2, corner, theme::stroke);
+                const auto words = lit ? theme::onAccent : theme::ink;
+                g.setColour (words.withAlpha (0.5f));                // what to stretch it by
+                g.fillRoundedRectangle (inside.withLeft (inside.getRight() - juce::jmin (4.0f, inside.getWidth() * 0.3f)).reduced (1.0f, juce::jmin (3.0f, inside.getHeight() * 0.2f)), 1.0f);
                 if (area.getWidth() > 34.0f && rowHeight > 12.0f)
                 {
-                    g.setColour (theme::ink);
+                    g.setColour (words);
                     g.setFont (theme::heading (juce::jmin (16.0f, rowHeight * 0.9f)));
                     g.drawText (pitchName (n.pitch), inside.withTrimmedLeft (4.0f), juce::Justification::centredLeft);
                 }
@@ -163,9 +168,9 @@ public:
 
             if (! box.isEmpty())
             {
-                g.setColour (theme::bone.withAlpha (0.15f));
+                g.setColour (theme::ink.withAlpha (0.15f));
                 g.fillRect (box);
-                g.setColour (theme::bone);
+                g.setColour (theme::ink);
                 g.drawRect (box, 1.5f);
             }
         }
@@ -180,29 +185,22 @@ public:
                     {
                         const auto height = volumeArea.getHeight() * (float) n.volume * 0.01f;
                         const juce::Rectangle<float> stem (toX (n.start) + 1.0f, volumeArea.getBottom() - height, 4.0f, height);
-                        g.setColour (getColour (n, pass, false));
+                        g.setColour (pass ? theme::accent : view.selected.empty() ? theme::ink : theme::mid);
                         g.fillRect (stem);
-                        g.fillRect (stem.withWidth (12.0f).withHeight (5.0f));
+                        g.fillEllipse (stem.withWidth (9.0f).withHeight (9.0f).translated (-2.5f, -2.0f));
                     }
         }
 
-        g.setColour (theme::bone);
-        g.setFont (theme::heading (16.0f));
+        g.setColour (theme::mid);
+        g.setFont (theme::heading (15.0f));
         g.drawText ("Volume", laneLabel.reduced (6.0f), juce::Justification::topLeft);
-        g.setColour (theme::edge);
-        g.drawRect (noteArea.getUnion (keys), 1.5f);
-        g.drawRect (volumeArea.getUnion (laneLabel.withTrimmedTop (4.0f)), 1.5f);
-
-        if (p.notes.empty())
-        {
-            g.setColour (theme::bone);
-            g.setFont (theme::heading (22.0f));
-            g.drawText ("Click to add a note, or press Chords, Bassline or Melody", noteArea, juce::Justification::centred);
-        }
+        g.setColour (theme::low);
+        theme::frameWell (g, noteArea.getUnion (keys));
+        theme::frameWell (g, volumeArea.getUnion (laneLabel.withTrimmedTop (4.0f)));
 
         if (head >= 0.0)
         {
-            g.setColour (juce::Colours::white);
+            g.setColour (theme::accent);
             g.fillRect (getHeadArea().withTrimmedTop ((int) ruler.getBottom() - getHeadArea().getY()));
         }
     }
@@ -343,11 +341,6 @@ private:
         const auto x = (int) toX (head);
         return head < 0.0 || x < (int) noteArea.getX() || x > (int) noteArea.getRight()
                    ? juce::Rectangle<int>() : juce::Rectangle<int> (x, (int) ruler.getY(), 3, (int) (noteArea.getBottom() - ruler.getY()));
-    }
-
-    static juce::Colour getColour (const Note& n, bool chosen, bool live)
-    {
-        return live ? juce::Colours::white : chosen ? theme::bone : juce::Colour (0xff96222a).interpolatedWith (theme::redText, (float) n.volume * 0.01f);
     }
 
     const Note* noteAt (juce::Point<float> at) const
@@ -512,22 +505,15 @@ public:
         for (size_t i = 0; i < snaps.size(); ++i)
             setUpButton (*this, snaps[i], "Notes line up to this", [this, i] { view.snap = 1 << i; view.refresh(); });
 
-        key.setTitle ("Key");
-        key.setWantsKeyboardFocus (false);
-        for (int minor = 1; minor >= 0; --minor)
-            for (int root = 0; root < 12; ++root)
-                key.addItem (pitchName (root).dropLastCharacters (1) + (minor ? " minor" : " major"), 1 + root + (minor ? 0 : 12));
-        key.onChange = [this]
-        {
-            const auto choice = key.getSelectedId() - 1;
-            view.onEdit ([choice] (Song& s) { s.keyRoot = choice % 12; s.keyMinor = choice < 12; });
-        };
-        addAndMakeVisible (key);
-
         setUpButton (*this, lock, "New and moved notes always land in the key", [this] { view.stayInKey = ! view.stayInKey; view.refresh(); });
         setUpButton (*this, others, "Show what your other synths play at the same time, in grey", [this] { view.showOthers = ! view.showOthers; view.refresh(); });
         setUpButton (*this, down, "Show lower notes (or turn the mouse wheel)", [this] { view.moveView (-12); });
         setUpButton (*this, up, "Show higher notes (or turn the mouse wheel)", [this] { view.moveView (12); });
+        for (auto& b : snaps)
+            theme::setKind ({ &b }, theme::Key::toggle);
+        theme::setKind ({ &lock, &others }, theme::Key::toggle);
+        theme::setIcon (down, "down");
+        theme::setIcon (up, "up");
         addAndMakeVisible (grid);
     }
 
@@ -535,7 +521,6 @@ public:
     {
         for (size_t i = 0; i < snaps.size(); ++i)
             snaps[i].setToggleState (view.snap == 1 << i, juce::dontSendNotification);
-        key.setSelectedId (1 + view.song.keyRoot + (view.song.keyMinor ? 0 : 12), juce::dontSendNotification);
         lock.setToggleState (view.stayInKey, juce::dontSendNotification);
         others.setToggleState (view.showOthers, juce::dontSendNotification);
 
@@ -544,27 +529,25 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (theme::bone);
-        g.setFont (theme::heading (18.0f));
+        g.setColour (theme::mid);
+        g.setFont (theme::heading (17.0f));
         g.drawText ("Snap", snapLabel, juce::Justification::centredLeft);
-        g.drawText ("Key", keyLabel, juce::Justification::centredLeft);
     }
 
     void resized() override
     {
         auto area = getLocalBounds();
-        auto tools = area.removeFromTop (30);
+        auto tools = area.removeFromTop (28);
         const auto place = [&tools] (juce::Component& c, int width, int gap) { c.setBounds (tools.removeFromLeft (width)); tools.removeFromLeft (gap); };
         snapLabel = tools.removeFromLeft (40);
         for (auto& s : snaps)
-            place (s, getButtonWidth (s.getButtonText()), 5);
-        tools.removeFromLeft (9);
-        keyLabel = tools.removeFromLeft (32);
-        place (key, 104, 14);
+            place (s, getButtonWidth (s.getButtonText()), 2);
+        tools.removeFromLeft (14);
         place (lock, getButtonWidth (lock.getButtonText()), 6);
         place (others, getButtonWidth (others.getButtonText()), 14);
-        place (down, getButtonWidth (down.getButtonText()), 5);
-        place (up, getButtonWidth (up.getButtonText()), 0);
+        up.setBounds (tools.removeFromRight (30));
+        tools.removeFromRight (4);
+        down.setBounds (tools.removeFromRight (30));
         area.removeFromTop (6);
         grid.setBounds (area);
     }
@@ -574,9 +557,8 @@ public:
 private:
     PianoRollView& view;
     std::array<juce::TextButton, 3> snaps { juce::TextButton ("Step"), juce::TextButton ("Half beat"), juce::TextButton ("Beat") };
-    juce::ComboBox key;
-    juce::TextButton lock { "Stay in key" }, others { "Show other parts" }, down { "Octave down" }, up { "Octave up" };
-    juce::Rectangle<int> snapLabel, keyLabel;
+    juce::TextButton lock { "Stay in key" }, others { "Ghost notes" }, down { "Lower" }, up { "Higher" };
+    juce::Rectangle<int> snapLabel;
 };
 
 //==============================================================================
@@ -588,9 +570,6 @@ public:
         volume.setTitle ("Note volume");
         volume.setRange (1.0, 100.0, 1.0);
         volume.setWantsKeyboardFocus (false);
-        volume.setColour (juce::Slider::thumbColourId, theme::bone);
-        volume.setColour (juce::Slider::trackColourId, theme::red);
-        volume.setColour (juce::Slider::backgroundColourId, theme::edge);
         volume.onValueChange = [this] { view.changeSelected ([v = (int) volume.getValue()] (Note& n) { n.volume = v; }); };
         addAndMakeVisible (volume);
 
@@ -617,10 +596,11 @@ public:
         for (size_t i = 0; i < stamps.size(); ++i)
         {
             stamps[i].setButtonText (chords[i].name);
+            theme::setKind ({ &stamps[i] }, theme::Key::toggle);
             setUpButton (*this, stamps[i], "What one click adds", [this, i] { view.stamp = (int) i; view.refresh(); });
         }
 
-        setUpButton (*this, writers[0], "Writes a chord progression in your key. Press again for another. Right-click to choose dark, sad or hopeful", [this] { view.write (Note::By::chords); });
+        setUpButton (*this, writers[0], "Writes chords in your key that fit what's playing. Press again for others, and the bassline and melody it wrote follow. Right-click for dark, sad or hopeful", [this] { view.write (Note::By::chords); });
         setUpButton (*this, writers[1], "Writes a bassline that follows the chords your synths play here. Press again for another. Right-click for calm or busy", [this] { view.write (Note::By::bass); });
         setUpButton (*this, writers[2], "Writes a melody that fits the chords your synths play here. Press again for another. Right-click for calm or busy", [this] { view.write (Note::By::melody); });
         writers[0].choices = { "Any feel", "Dark", "Sad", "Hopeful" };
@@ -635,7 +615,6 @@ public:
         for (auto& w : writers)
         {
             w.setTitle ("Write " + w.getButtonText().toLowerCase());
-            w.setColour (juce::TextButton::buttonColourId, theme::blood);
         }
     }
 
@@ -646,14 +625,13 @@ public:
         const auto first = std::find_if (notes.begin(), notes.end(), [this] (const Note& n) { return view.selected.contains (n.id); });
         const auto any = first != notes.end();
 
-        heading = count == 0 ? juce::String ("No note selected") : count == 1 ? "Selected: " + pitchName (first->pitch) : "Selected: " + juce::String (count) + " notes";
-        starts = any ? "bar " + juce::String (first->start / stepsPerBar + 1) + ", step " + juce::String (first->start % stepsPerBar + 1) : "-";
-        length = any ? juce::String (first->length) + (first->length == 1 ? " step" : " steps") : "-";
-        loudness = any ? juce::String (first->volume) + "%" : "-";
-        volume.setEnabled (any);
+        heading = count == 0 ? juce::String() : count == 1 ? pitchName (first->pitch) : juce::String (count) + " notes";
+        loudness = any ? juce::String (first->volume) + "%" : juce::String();
+        // What can be done to notes only shows once some are selected
+        volume.setVisible (any);
         volume.setValue (any ? first->volume : 80, juce::dontSendNotification);
         for (auto& a : actions)
-            a.setEnabled (any);
+            a.setVisible (any);
         for (size_t i = 0; i < stamps.size(); ++i)
             stamps[i].setToggleState (view.stamp == (int) i, juce::dontSendNotification);
         repaint();
@@ -661,72 +639,44 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (theme::bone);
-        g.setFont (theme::heading (20.0f));
-        g.drawText (heading, title, juce::Justification::centredLeft);
-        g.setFont (theme::typed (15.0f));
-        g.drawText (loudness, title, juce::Justification::centredRight);
-        auto area = facts;
-        const std::array<std::pair<const char*, juce::String>, 2> lines { { { "Starts", starts }, { "Length", length } } };
-        for (const auto& [label, value] : lines)
-        {
-            const auto line = area.removeFromTop (facts.getHeight() / 2);
-            g.setFont (theme::heading (18.0f));
-            g.drawText (label, line, juce::Justification::centredLeft);
-            g.setFont (theme::typed (15.0f));
-            g.drawText (value, line.withTrimmedLeft (60), juce::Justification::centredRight);
-            g.setColour (theme::edge);
-            g.fillRect (line.withTop (line.getBottom() - 1).withHeight (1));
-            g.setColour (theme::bone);
-        }
-        for (const auto& [text, where] : { std::pair ("One click adds", addTitle), { "Write for me", writeTitle } })
-        {
-            g.setColour (theme::bone);
-            g.setFont (theme::heading (20.0f));
-            g.drawText (text, where, juce::Justification::centredLeft);
-            g.setColour (theme::red);
-            g.fillRect (where.withTop (where.getBottom() - 2));
-        }
-        g.setColour (theme::faded);
+        g.setFont (theme::heading (16.0f));
+        g.setColour (theme::mid);
+        g.drawText ("Write", writeTitle, juce::Justification::centredLeft);
+        g.drawText ("Draw", addTitle, juce::Justification::centredLeft);
         g.setFont (theme::typed (13.0f));
-        g.drawFittedText (view.written, writeTitle.withTrimmedLeft (102), juce::Justification::centredRight, 1, 0.75f);
+        g.drawFittedText (view.written, writeTitle.withTrimmedLeft (50), juce::Justification::centredRight, 1, 0.75f);
+        g.setColour (theme::ink);
+        g.setFont (theme::heading (18.0f));
+        g.drawText (heading, title, juce::Justification::centredLeft);
+        g.setFont (theme::typed (14.0f));
+        g.drawText (loudness, title, juce::Justification::centredRight);
     }
 
     void resized() override
     {
-        // Where the note is only shows if there's room, as the picture shows it too
         auto area = getLocalBounds();
-        const auto roomy = area.getHeight() >= 410;
-        const auto unit = juce::jlimit (25, 36, (area.getHeight() - (roomy ? 208 : 142)) / 8);
-        title = area.removeFromTop (28);
-        facts = area.removeFromTop (roomy ? 60 : 0);
-        volume.setBounds (area.removeFromTop (28));
-        area.removeFromTop (6);
+        const auto unit = juce::jlimit (25, 34, (area.getHeight() - 132) / 9);
         const auto place = [&] (juce::Component& a, juce::Component* b)
         {
             auto row = area.removeFromTop (unit).withTrimmedBottom (4);
-            a.setBounds (b != nullptr ? row.removeFromLeft ((row.getWidth() - 6) / 2) : row);
+            a.setBounds (b != nullptr ? row.removeFromLeft ((row.getWidth() - 4) / 2) : row);
             if (b != nullptr)
-                b->setBounds (row.withTrimmedLeft (6));
+                b->setBounds (row.withTrimmedLeft (4));
         };
-        for (size_t i = 0; i < actions.size(); i += 2)
-            place (actions[i], &actions[i + 1]);
-        area.removeFromTop (4);
-        addTitle = area.removeFromTop (28);
+        writeTitle = area.removeFromTop (24);
+        for (auto& w : writers)
+            place (w, nullptr);
         area.removeFromTop (6);
+        addTitle = area.removeFromTop (24);
         place (stamps[0], nullptr);
         place (stamps[1], &stamps[2]);
         place (stamps[3], &stamps[4]);
+        area.removeFromTop (8);
+        title = area.removeFromTop (24);
+        volume.setBounds (area.removeFromTop (26));
         area.removeFromTop (4);
-        writeTitle = area.removeFromTop (28);
-        area.removeFromTop (6);
-        auto row = area.removeFromTop (unit).withTrimmedBottom (4);
-        for (int left = 3; auto& w : writers)
-        {
-            w.setBounds (row.removeFromLeft ((row.getWidth() - 5 * (left - 1)) / left));
-            row.removeFromLeft (5);
-            --left;
-        }
+        for (size_t i = 0; i < actions.size(); i += 2)
+            place (actions[i], &actions[i + 1]);
     }
 
 private:
@@ -754,8 +704,8 @@ private:
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     std::array<juce::TextButton, 8> actions;
     std::array<juce::TextButton, 5> stamps;
-    juce::String heading, starts, length, loudness;
-    juce::Rectangle<int> title, facts, addTitle, writeTitle;
+    juce::String heading, loudness;
+    juce::Rectangle<int> title, addTitle, writeTitle;
 };
 
 //==============================================================================
@@ -796,6 +746,8 @@ static std::vector<Note> findOthers (const Song& song, const Pattern& pattern)
 
 void PianoRollView::setSong (const Song& newSong, std::uint32_t id)
 {
+    if (song.getKeyName() != newSong.getKeyName())
+        written.clear();                               // it named chords of the old key
     song = newSong;
     const auto changed = id != pattern.id;
     if (const auto* p = song.find (id))
@@ -881,9 +833,20 @@ void PianoRollView::write (Note::By by)
     if (std::any_of (around.begin(), around.end(), [] (const Note& n) { return n.by == Note::By::chords; }))
         std::erase_if (around, [] (const Note& n) { return n.by != Note::By::chords; });
 
+    else if (std::any_of (around.begin(), around.end(), [] (const Note& n) { return n.by == Note::By::bass; }))
+        std::erase_if (around, [] (const Note& n) { return n.by == Note::By::melody; });
+
     const auto steps = pattern.getSteps();
     Writer writer (song, random);
-    const auto there = by == Note::By::chords ? Writer::Chords() : writer.findChords (around, steps);
+
+    // Asking for other chords leads: the bassline and melody that were written for the last ones come along
+    Notes last;
+    std::copy_if (pattern.notes.begin(), pattern.notes.end(), std::back_inserter (last), [] (const Note& n) { return n.by == Note::By::chords; });
+    const auto leads = by == Note::By::chords && ! last.empty();
+    const auto before = leads ? writer.findChords (last, steps) : Writer::Chords();
+    if (leads)
+        std::erase_if (around, [] (const Note& n) { return n.by == Note::By::bass || n.by == Note::By::melody; });
+    const auto isOff = ! writer.fitsKey (around);
 
     // Never the same twice in a row
     Writer::Chords progression;
@@ -902,7 +865,8 @@ void PianoRollView::write (Note::By by)
     };
     for (int tries = 0; tries < 10 && (tries == 0 || isSame()); ++tries)
     {
-        progression = there.empty() ? writer.makeProgression (steps, feel) : there;
+        for (int again = 0; again < 10 && (again == 0 || (leads && progression == before)); ++again)
+            progression = writer.chordsFor (around, steps, by == Note::By::chords ? feel : Writer::Feel::any);
         made = by == Note::By::chords ? writer.writeChords (progression, steps)
              : by == Note::By::bass   ? writer.writeBass (progression, steps, paces[0])
                                       : writer.writeMelody (progression, steps, paces[1]);
@@ -911,15 +875,31 @@ void PianoRollView::write (Note::By by)
         n.by = by;
 
     selected.clear();
-    onWrite ([id = pattern.id, made] (Song& s)
+    onWrite ([id = pattern.id, made, leads, before, progression, writer, steps] (Song& s)
     {
+        const auto here = std::find_if (s.clips.begin(), s.clips.end(), [&] (const Clip& c) { return c.pattern == id; });
+        if (leads && here != s.clips.end())
+            for (const auto& c : s.clips)
+                if (auto* p = s.find (c.pattern); p != nullptr && c.track != here->track && ! c.muted)
+                    for (auto& n : p->notes)
+                    {
+                        auto start = c.start - c.offset + n.start;
+                        while (start < c.start)
+                            start += p->getSteps();
+                        if (n.by == Note::By::you || n.by == Note::By::chords || start >= c.getEnd() || start < here->start || start >= here->getEnd())
+                            continue;
+                        auto placed = n;
+                        placed.start = (start - here->start + here->offset) % steps;
+                        n.pitch = writer.refit (placed, before, progression).pitch;
+                    }
+
         if (auto* p = s.find (id))
         {
             std::erase_if (p->notes, [] (const Note& n) { return n.by != Note::By::you; });
             p->notes.insert (p->notes.end(), made.begin(), made.end());
         }
     }, by == Note::By::chords);
-    written = writer.describe (progression);
+    written = isOff ? juce::String ("Others are off key") : writer.describe (progression);
     showNotes();
     refresh();
 }
@@ -1002,7 +982,7 @@ bool PianoRollView::handleKey (const juce::KeyPress& key)
 void PianoRollView::resized()
 {
     auto area = getLocalBounds().reduced (12, 6);
-    form->setBounds (area.removeFromRight (236));
+    form->setBounds (area.removeFromRight (200));
     area.removeFromRight (16);
     roll->setBounds (area);
 }

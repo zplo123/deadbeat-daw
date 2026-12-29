@@ -46,26 +46,44 @@ public:
         const auto on = times > 0, lit = sheet.playing[(size_t) pad] == index;
         const auto area = getLocalBounds();
         const auto perBeat = sheet.rows[(size_t) pad].steps / 4;
-        g.setColour (lit ? theme::bone : on ? theme::red : (index / perBeat) % 2 == 1 ? theme::deep : theme::ink);
-        g.fillRect (area);
-        g.setColour (on ? theme::red : over ? theme::bone : theme::edge);
-        g.drawRect (area.toFloat(), 1.5f);
-
-        if (times > 1)       // a roll, as that many bars
+        if (theme::isMachine())
         {
-            const auto inside = area.toFloat().reduced (4.0f, 5.0f);
-            const auto each = inside.getWidth() / (float) times;
-            g.setColour (theme::ink);
-            for (int i = 0; i < times; ++i)
-                g.fillRect (inside.getX() + ((float) i + 0.5f) * each - juce::jmin (2.0f, each * 0.3f), inside.getY(), juce::jmin (4.0f, each * 0.6f), inside.getHeight());
+            const auto light = (index / perBeat) % 2 == 1;
+            auto colour = on ? theme::accent : light ? theme::ink.interpolatedWith (theme::back, 0.12f) : theme::mix (0.25f);
+            if (over)
+                colour = colour.interpolatedWith (juce::Colours::white, 0.15f);
+            theme::drawRaised (g, area.toFloat(), colour);
+            if (lit)
+            {
+                const auto ring = area.toFloat().withTrimmedBottom (3.0f).reduced (2.5f);
+                g.setColour (on ? theme::onAccent : light ? theme::accent : theme::ink);
+                g.drawRoundedRectangle (ring, theme::round (ring, 3.5f), 2.5f);
+            }
+            return paintRoll (g);
         }
-        else if (on)
+        auto colour = on ? theme::accent : theme::mix ((index / perBeat) % 2 == 1 ? 0.31f : 0.17f);
+        if (over)
+            colour = colour.interpolatedWith (juce::Colours::white, 0.12f);
+        theme::drawFace (g, area.toFloat(), colour);
+        if (lit)
         {
-            const auto size = (float) juce::jmin (area.getWidth(), area.getHeight()) * 0.5f;
-            const auto cross = area.toFloat().withSizeKeepingCentre (size, size);
-            g.setColour (theme::ink);
-            g.drawLine ({ cross.getTopLeft(), cross.getBottomRight() }, 3.0f);
-            g.drawLine ({ cross.getTopRight(), cross.getBottomLeft() }, 3.0f);
+            const auto ring = area.toFloat().withTrimmedBottom (3.0f).reduced (2.0f);
+            g.setColour (on ? theme::onAccent : theme::ink);
+            g.drawRoundedRectangle (ring, theme::round (ring, 4.0f), 2.0f);
+        }
+
+        paintRoll (g);
+    }
+
+    void paintRoll (juce::Graphics& g) const
+    {
+        if (times > 1)       // as that many bars
+        {
+            const auto inside = getLocalBounds().toFloat().reduced (4.0f, 5.0f);
+            const auto each = inside.getWidth() / (float) times;
+            g.setColour (theme::onAccent);
+            for (int i = 0; i < times; ++i)
+                g.fillRoundedRectangle (inside.getX() + ((float) i + 0.5f) * each - juce::jmin (2.0f, each * 0.3f), inside.getY(), juce::jmin (4.0f, each * 0.6f), inside.getHeight(), 1.5f);
         }
     }
 
@@ -91,15 +109,14 @@ public:
     {
         const auto isSelected = sheet.selected == pad;
         auto area = getLocalBounds();
-        g.setColour (isSelected ? theme::blood : over ? theme::oxblood : theme::deep);
-        g.fillRect (area);
-        g.setColour (isSelected || over ? theme::red : theme::edge);
-        g.drawRect (area);
+        const auto words = theme::drawKey (g, theme::Key::name, area.toFloat(), isSelected, over);
+        theme::drawIcon (g, "down", area.removeFromRight (24).toFloat().withSizeKeepingCentre (10.0f, 10.0f), words);
 
-        area.reduce (8, 1);
-        g.setColour (theme::bone);
+        area = area.withTrimmedLeft (11).reduced (0, 2);
+        g.setColour (words);
         g.setFont (theme::heading (18.0f));
         g.drawText (getButtonText(), area.getHeight() >= 36 ? area.removeFromTop (area.getHeight() * 55 / 100) : area.removeFromLeft (74), juce::Justification::centredLeft);
+        g.setColour (isSelected ? words : theme::mid);
         g.setFont (theme::typed (12.5f));
         g.drawFittedText (sheet.samples[(size_t) pad], area, juce::Justification::centredLeft, 1, 0.8f);
     }
@@ -122,18 +139,17 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto each = (float) getWidth() / (float) sheet.numBars;
-        g.setFont (theme::heading (15.0f));
+        g.setFont (theme::heading (each >= 40.0f ? 19.0f : 15.0f));
         for (int i = 0; i < sheet.numBars; ++i)
         {
-            const auto area = juce::Rectangle<float> ((float) i * each, 0.0f, juce::jmax (1.0f, each - 2.0f), (float) getHeight());
+            const auto area = juce::Rectangle<float> ((float) i * each, 0.0f, juce::jmax (1.0f, each - (each >= 40.0f ? 6.0f : 2.0f)), (float) getHeight());
             const auto hasHits = std::any_of (sheet.rows.begin(), sheet.rows.end(), [i] (const DrumRow& r) { for (int s = 0; s < r.steps; ++s) if (r.get (i * r.steps + s) > 0) return true; return false; });
-            g.setColour (i == sheet.bar ? theme::bone : hasHits ? theme::blood : theme::deep);
-            g.fillRect (area);
-            g.setColour (i == sheet.playingBar ? theme::redText : theme::edge);
-            g.drawRect (area, i == sheet.playingBar ? 2.0f : 1.0f);
+            const auto words = theme::drawKey (g, i == sheet.bar ? theme::Key::name : theme::Key::toggle, area, i == sheet.bar, i == sheet.playingBar, ! hasHits, 4.0f);
+            if (theme::isMachine() && each >= 40.0f)             // lit when there's something in it
+                theme::drawLamp (g, { area.getX() + 11.0f, area.getCentreY() - 1.0f }, 6.0f, hasHits);
             if (each >= 22.0f || i % 4 == 0)
             {
-                g.setColour (i == sheet.bar ? theme::ink : theme::bone);
+                g.setColour (i == sheet.bar || hasHits ? words : theme::mid);
                 g.drawText (juce::String (i + 1), area.withWidth (juce::jmax (22.0f, area.getWidth())), each >= 22.0f ? juce::Justification::centred : juce::Justification::centredLeft, false);
             }
         }
@@ -154,8 +170,50 @@ private:
     DrumSheet& sheet;
 };
 
+// How late every second step is
+class DrumSheet::Swing final : public KnobSlider
+{
+public:
+    Swing() : KnobSlider (RotaryHorizontalVerticalDrag, NoTextBox)
+    {
+        setTitle ("Swing");
+        setRange (0.0, 100.0, 1.0);
+        setDoubleClickReturnValue (true, 0.0);
+        setMouseDragSensitivity (220);
+        setWantsKeyboardFocus (false);
+        setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        setRepaintsOnMouseActivity (true);
+        textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; };
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto area = getLocalBounds();
+        constexpr auto turn = juce::MathConstants<float>::pi * 0.78f;
+        const auto knob = area.removeFromLeft (area.getHeight()).toFloat();
+        theme::drawKnob (g, knob.getCentre(), knob.getHeight() * 0.5f - 1.0f, (float) valueToProportionOfLength (getValue()), 0.0f, -turn, turn);
+        area.removeFromLeft (8);
+        g.setColour (theme::ink);
+        g.setFont (theme::heading (16.0f));
+        g.drawText ("Swing", area.removeFromLeft (46), juce::Justification::centredLeft);
+        g.setColour (isMouseOverOrDragging() ? theme::ink : theme::mid);
+        g.setFont (theme::typed (13.5f));
+        g.drawText (getTextFromValue (getValue()), area, juce::Justification::centredLeft);
+    }
+};
+
 DrumSheet::DrumSheet()
 {
+    swing = std::make_unique<Swing>();
+    swing->onValueChange = [this] { onSwing (juce::roundToInt (swing->getValue())); };
+    addAndMakeVisible (*swing);
+    addAndMakeVisible (beatsButton);
+    setUpButton (*this, beatBefore, {}, [this] { onStepBeat (-1); });
+    setUpButton (*this, beatAfter, {}, [this] { onStepBeat (1); });
+    setUpButton (*this, randomButton, {}, [this] { onRandomize(); });
+    theme::setKind ({ &beatsButton }, theme::Key::screen);
+    beatBefore.setTitle ("Previous pattern");
+    beatAfter.setTitle ("Next pattern");
     bars = std::make_unique<Bars> (*this);
     addChildComponent (*bars);
     setTitle ("Drum machine");
@@ -164,14 +222,16 @@ DrumSheet::DrumSheet()
     {
         auto& grid = grids[(size_t) pad];
         setUpButton (*this, grid, "Straight steps or triplets, for this drum only", [this, pad] { showGridMenu (pad); });
+        theme::setKind ({ &grid }, theme::Key::screen);
         grid.setTitle (juce::String (Project::padNames[(size_t) pad]) + " grid");
         addAndMakeVisible (*names.emplace_back (std::make_unique<Name> (*this, pad)));
         for (int i = 0; i < DrumRow::maxSteps; ++i)
             addChildComponent (*steps.emplace_back (std::make_unique<Step> (*this, pad, i)));
     }
 
-    for (auto* button : { &kitButton, &clearButton })
+    for (auto* button : { &kitButton, &beatsButton, &clearButton })
         button->setWantsKeyboardFocus (false);
+    beatsButton.setTitle ("Drum patterns");
     kitButton.setTooltip ("Fill every drum with sounds from one genre. Pick it again for a new mix");
     clearButton.setTooltip ("Clear every step in this beat");
 }
@@ -192,8 +252,23 @@ void DrumSheet::setSamples (const std::array<juce::String, numPads>& all)
             name->repaint();
 }
 
-void DrumSheet::setPattern (const Pattern& pattern)
+void DrumSheet::setBeatName (const juce::String& name)
 {
+    beatsButton.setButtonText (name.isEmpty() ? "Patterns" : name);
+}
+
+void DrumSheet::paint (juce::Graphics& g)
+{
+    if (numBars == 1)
+        return;
+    g.setColour (theme::ink);
+    g.setFont (theme::heading (19.0f));
+    g.drawText ("Bars", barsLabel, juce::Justification::centredLeft);
+}
+
+void DrumSheet::setPattern (const Pattern& pattern, int swingNow)
+{
+    swing->setValue (swingNow, juce::dontSendNotification);
     const auto before = rows;
     rows = pattern.rows;
     auto moved = std::exchange (numBars, pattern.bars) != pattern.bars;
@@ -206,7 +281,7 @@ void DrumSheet::setPattern (const Pattern& pattern)
     {
         const auto count = rows[i].steps;
         moved = moved || before[i].steps != count || grids[i].getButtonText().isEmpty();
-        grids[i].setButtonText (count == 16 ? "Straight" : count == 12 ? "Triplet" : "Fast trip.");
+        grids[i].setButtonText (count == 16 ? "1/16" : count == 12 ? "1/8 T" : "1/16 T");
         grids[i].setToggleState (count != 16, juce::dontSendNotification);
     }
     for (auto& step : steps)
@@ -249,7 +324,9 @@ void DrumSheet::setPlayhead (double step)
     for (int pad = 0; pad < numPads; ++pad)
     {
         const auto count = rows[(size_t) pad].steps;
-        const auto now = step < 0.0 ? -1 : (int) std::floor (step * count / stepsPerBar + 1.0e-6) % count;
+        auto now = step < 0.0 ? -1 : (int) std::floor (step * count / stepsPerBar + 1.0e-6) % count;
+        if (count == 16 && now % 2 == 1 && step - std::floor (step + 1.0e-6) < swing->getValue() * 0.005 - 1.0e-6)
+            --now;                                       // the step before is held for longer
         const auto before = std::exchange (playing[(size_t) pad], now);
         if (before != now)
             for (const auto i : { before, now })
@@ -270,10 +347,22 @@ void DrumSheet::paintSteps (const juce::MouseEvent& e)
 void DrumSheet::resized()
 {
     auto area = getLocalBounds().reduced (12, 10);
+    auto top = area.removeFromTop (30);
+    swing->setBounds (top.removeFromLeft (150));
+    top = top.withSizeKeepingCentre (top.getWidth(), 28);
+    const auto place = [&] (juce::Component& c, int width) { c.setBounds (top.removeFromLeft (width)); top.removeFromLeft (6); };
+    place (beatBefore, 30);
+    place (beatsButton, juce::jlimit (90, 220, top.getWidth() - 30 - 92 - 12));
+    place (beatAfter, 30);
+    top.removeFromLeft (6);
+    place (randomButton, 92);
+    area.removeFromTop (8);
     if (numBars > 1)
     {
-        bars->setBounds (area.removeFromTop (22).withTrimmedLeft (286));
-        area.removeFromTop (5);
+        auto row = area.removeFromTop (32);
+        barsLabel = row.removeFromLeft (54);
+        bars->setBounds (row.withWidth (juce::jmin (row.getWidth(), numBars * 72)));
+        area.removeFromTop (8);
     }
     const auto rowHeight = juce::jmin (68, area.getHeight() / numPads);
     for (int pad = 0; pad < numPads; ++pad)
@@ -281,7 +370,7 @@ void DrumSheet::resized()
         auto row = area.removeFromTop (rowHeight).withTrimmedBottom (5);
         names[(size_t) pad]->setBounds (row.removeFromLeft (188));
         row.removeFromLeft (8);
-        grids[(size_t) pad].setBounds (row.removeFromLeft (80).withSizeKeepingCentre (80, juce::jmin (32, row.getHeight())));
+        grids[(size_t) pad].setBounds (row.removeFromLeft (56).withSizeKeepingCentre (56, juce::jmin (32, row.getHeight())));
         row.removeFromLeft (10);
 
         const auto count = rows[(size_t) pad].steps;

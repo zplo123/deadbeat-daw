@@ -1,11 +1,12 @@
 #pragma once
 
 #include "PatternArt.h"
+#include "ShapeKnobs.h"
 
 namespace deadbeat
 {
 
-// An audio track: the mic and how to record it on the left, and the sound that was clicked on the right.
+// An audio track: the sound that was clicked, or the mic and how to record it.
 class AudioEditor final : public juce::Component
 {
 public:
@@ -29,7 +30,9 @@ public:
     std::function<void (std::function<void (AudioFile&)>)> onEdit;      // of the sound on show
     std::function<void (double)> onStretch;                             // to this many times its own length
     std::function<void()> onRevert;                                     // to how it was recorded
+    std::function<void()> onReverse;
 
+    void showMic (bool);
     void setState (const State&);
     using Channels = std::vector<std::pair<int, juce::String>>;         // mixer channels it can go to, with their names
     void setSound (const Pattern*, const ClipLook&, const Channels& = {});   // null if there's none
@@ -44,6 +47,10 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
 
 private:
+    enum { pitch = ShapeKnobs::own, gain, fadeIn, fadeOut, backwards, tape };
+    void showParts();
+    void paintMic (juce::Graphics&);
+    void paintSound (juce::Graphics&);
     double toSeconds (float x) const;
     juce::Rectangle<float> getWave() const    { return picture.toFloat().reduced (4.0f); }
     juce::String getCleanText() const;
@@ -53,8 +60,10 @@ private:
     ClipLook look;
     float level = 0.0f;
     int quietFor = 0;
-    juce::Rectangle<int> stretchLabel, micLabel, sideLabel, meter, meterText, hearText, name, picture, volumeLabel, outLabel, cleanText;
-    bool busy = false, picking = false;
+    juce::Rectangle<int> stretchLabel, micLabel, sideLabel, meter, meterText, hearText, name, picture, outLabel, cleanText;
+    bool busy = false, picking = false, mic = false;
+    ShapeKnobs knobs;
+    ShapeSwitches switches;
     double pickedFrom = 0.0, pickedTo = 0.0;
 
     juce::TextButton deviceButton { "Audio device" }, recordButton, bringInButton { "Bring in a sound file" }, showButton { "Show file" }, findButton { "Find file" }, revertButton { "Revert to original" },
@@ -62,7 +71,7 @@ private:
     juce::ComboBox mics, sides, use, out;
     Channels channels;
     juce::ToggleButton hear { "Hear myself" }, countIn { "One-bar count-in" }, lock { "Lock to tempo" }, clean { "Remove noise" };
-    juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox }, stretch { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox },
+    juce::Slider stretch { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox },
         amount { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     double lastAmount = 0.7;
 };

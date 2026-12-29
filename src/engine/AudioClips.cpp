@@ -26,6 +26,14 @@ void AudioClips::step (const SongPlan& plan, int step, bool jumped, double bpm)
         const auto from = part.trimStart > 0.0 ? placeAt (part.offset + part.trimStart) : -1.0;
         const auto to = part.trimEnd > 0.0 ? placeAt (part.offset + part.length - part.trimEnd) : 1.0e18;
 
+        const auto fadesAt = [&] (Voice& v)
+        {
+            v.begins = placeAt (part.offset + part.trimStart);
+            v.ends = juce::jmin ((double) sound->audio.getNumSamples(), placeAt (part.offset + part.length - part.trimEnd));
+            v.fadeIn = audio.fadeIn * sound->rate;
+            v.fadeOut = audio.fadeOut * sound->rate;
+        };
+
         const auto going = std::find_if (voices.begin(), voices.end(), [&] (const Voice& v)
         {
             return v.sound == sound && v.clip == part.clip && v.anchor == anchor && ! v.leaving;
@@ -38,6 +46,7 @@ void AudioClips::step (const SongPlan& plan, int step, bool jumped, double bpm)
             going->side = audio.side;
             going->from = from;
             going->to = to;
+            fadesAt (*going);
             continue;
         }
 
@@ -50,7 +59,20 @@ void AudioClips::step (const SongPlan& plan, int step, bool jumped, double bpm)
             continue;
 
         // Starting on a whole sample keeps the sound untouched when no resampling is needed
-        *free = { sound, part.clip, anchor, track, audio.side, std::round (position), sound->rate / rate, from, to, position < 1.0 && from < 0.0 ? 1.0f : 0.0f, gain, gain, false, true };
+        *free = {};
+        free->sound = sound;
+        free->clip = part.clip;
+        free->anchor = anchor;
+        free->track = track;
+        free->side = audio.side;
+        free->position = std::round (position);
+        free->increment = sound->rate / rate;
+        free->from = from;
+        free->to = to;
+        free->level = position < 1.0 && from < 0.0 ? 1.0f : 0.0f;
+        free->gain = free->wantedGain = gain;
+        free->wanted = true;
+        fadesAt (*free);
     }
 
     for (auto& v : voices)
@@ -85,7 +107,11 @@ void AudioClips::render (Mixer& mixer, int start, int numSamples)
             if (v.position < length)
             {
                 v.gain += 0.002f * (v.wantedGain - v.gain);
-                const auto amount = v.gain * v.level;
+                auto amount = v.gain * v.level;
+                if (v.fadeIn > 0.0)
+                    amount *= (float) juce::jlimit (0.0, 1.0, (v.position - v.begins) / v.fadeIn);
+                if (v.fadeOut > 0.0)
+                    amount *= (float) juce::jlimit (0.0, 1.0, (v.ends - v.position) / v.fadeOut);
                 const auto at = (int) v.position;
                 left[i] += amount * (whole ? l[at] : interpolate (l, length, v.position));
                 right[i] += amount * (whole ? r[at] : interpolate (r, length, v.position));

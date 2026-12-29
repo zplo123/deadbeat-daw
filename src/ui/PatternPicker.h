@@ -17,7 +17,6 @@ public:
         Pattern pattern;
         int length = 0;                                   // how long its clip is, which a pasted one starts out as too
         juce::String name, where;
-        juce::Colour colour;
         bool operator== (const Choice&) const = default;
     };
 

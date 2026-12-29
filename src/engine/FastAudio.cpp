@@ -125,7 +125,6 @@ namespace
 {
     using Microsoft::WRL::ComPtr;
     constexpr GUID floatFormat { 3, 0, 0x10, { 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 } };
-    constexpr GUID wholeFormat { 1, 0, 0x10, { 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 } };
 
     double getNow()       // in 100 ns, as Windows stamps sound
     {
@@ -162,8 +161,8 @@ namespace
     class FastDevice final : public juce::AudioIODevice, private juce::Thread
     {
     public:
-        FastDevice (const juce::String& type, const juce::String& outName, const juce::String& outId, const juce::String& inName, const juce::String& inId, bool micAlone)
-            : AudioIODevice (outName.isNotEmpty() ? outName : inName, type), Thread ("Fast audio"), outputName (outName), inputName (inName), outputId (outId), inputId (inId), alone (micAlone)
+        FastDevice (const juce::String& type, const juce::String& outName, const juce::String& outId, const juce::String& inName, const juce::String& inId)
+            : AudioIODevice (outName.isNotEmpty() ? outName : inName, type), Thread ("Fast audio"), outputName (outName), inputName (inName), outputId (outId), inputId (inId)
         {
             // What it can do, without starting anything
             if (auto client = makeClient (outputId, false))
@@ -321,7 +320,7 @@ namespace
 
             if (inputId.isNotEmpty() && ! ins.isZero())
             {
-                if (! (alone && openMicAlone()) && ! openMicShared())
+                if (! openMic())
                     return "That microphone wouldn't open. Another program may have it to itself, or Windows may be blocking microphones for desktop apps.";
                 if (FAILED (in->SetEventHandle (inReady.handle)) || FAILED (in->GetService (IID_PPV_ARGS (&capture))))
                     return "That microphone wouldn't start.";
@@ -354,7 +353,7 @@ namespace
             return {};
         }
 
-        bool openMicShared()
+        bool openMic()
         {
             in = makeClient (inputId, true);
             const auto format = getMixFormat (in.Get());
@@ -371,74 +370,6 @@ namespace
             }
             inWidth = juce::jmin (2, (int) inFormat.Format.nChannels);
             return true;
-        }
-
-        // Straight from the mic, in whatever form it speaks. Nothing else can use it meanwhile.
-        bool openMicAlone()
-        {
-            in = makeClient (inputId, false);
-            const auto mix = getMixFormat (in.Get());
-            if (! mix)
-                return false;
-
-            for (const auto r : { mix->Format.nSamplesPerSec, (DWORD) 48000, (DWORD) 44100, (DWORD) 96000, (DWORD) 32000 })
-                for (const auto channels : { 2, 1 })
-                    for (const auto bits : { 24, 32, 16 })
-                    {
-                        WAVEFORMATEXTENSIBLE f {};
-                        f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-                        f.Format.cbSize = sizeof (f) - sizeof (WAVEFORMATEX);
-                        f.Format.nChannels = (WORD) channels;
-                        f.Format.nSamplesPerSec = r;
-                        f.Format.wBitsPerSample = f.Samples.wValidBitsPerSample = (WORD) bits;
-                        f.Format.nBlockAlign = (WORD) (channels * bits / 8);
-                        f.Format.nAvgBytesPerSec = r * f.Format.nBlockAlign;
-                        f.SubFormat = wholeFormat;
-                        f.dwChannelMask = channels == 2 ? 3u : 4u;
-                        for (const auto plain : { false, true })
-                        {
-                            if (plain)
-                            {
-                                if (bits != 16)
-                                    continue;
-                                f.Format.wFormatTag = WAVE_FORMAT_PCM;
-                                f.Format.cbSize = 0;
-                            }
-                            if (in->IsFormatSupported (AUDCLNT_SHAREMODE_EXCLUSIVE, &f.Format, nullptr) == S_OK && startAlone (f))
-                                return true;
-                            if (in == nullptr)
-                                in = makeClient (inputId, false);
-                            if (in == nullptr)
-                                return false;
-                        }
-                    }
-            in = nullptr;
-            return false;
-        }
-
-        bool startAlone (const WAVEFORMATEXTENSIBLE& f)
-        {
-            REFERENCE_TIME usual = 0, least = 0;
-            if (FAILED (in->GetDevicePeriod (&usual, &least)))
-                return false;
-            auto length = least;
-            for (int attempt = 0; attempt < 2; ++attempt)
-            {
-                const auto result = in->Initialize (AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, length, length, &f.Format, nullptr);
-                if (SUCCEEDED (result))
-                {
-                    inFormat = f;
-                    inWidth = f.Format.nChannels;
-                    return true;
-                }
-                UINT32 frames = 0;
-                const auto unaligned = result == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && SUCCEEDED (in->GetBufferSize (&frames));
-                in = makeClient (inputId, false);     // it can only be tried once
-                if (! unaligned || in == nullptr)
-                    return false;
-                length = (REFERENCE_TIME) (1.0e7 * frames / f.Format.nSamplesPerSec + 0.5);
-            }
-            return false;
         }
 
         void release()
@@ -529,23 +460,11 @@ namespace
 
         void convert (const BYTE* data, int count)
         {
-            const auto width = (int) inFormat.Format.nChannels, bytes = inFormat.Format.wBitsPerSample / 8;
+            const auto width = (int) inFormat.Format.nChannels;
+            const auto* from = reinterpret_cast<const float*> (data);
             for (int c = 0; c < inWidth; ++c)
-            {
-                auto* to = arrived.getWritePointer (c);
-                const auto* from = data + c * bytes;
-                for (int i = 0; i < count; ++i, from += width * bytes)
-                {
-                    if (isFloat (inFormat))
-                        std::memcpy (to + i, from, sizeof (float));
-                    else if (bytes == 2)
-                        to[i] = (float) juce::ByteOrder::littleEndianShort (from) / 32768.0f;
-                    else if (bytes == 3)
-                        to[i] = (float) juce::ByteOrder::littleEndian24Bit (from) / 8388608.0f;
-                    else
-                        to[i] = (float) ((double) (std::int32_t) juce::ByteOrder::littleEndianInt (from) / 2147483648.0);
-                }
-            }
+                for (int i = 0; i < count; ++i)
+                    arrived.setSample (c, i, from[i * width + c]);
         }
 
         bool giveOutput()
@@ -636,7 +555,6 @@ namespace
         }
 
         const juce::String outputId, inputId;
-        const bool alone;
         juce::StringArray outNames, inNames;
         juce::Array<int> sizes;
         juce::String error;
@@ -665,7 +583,7 @@ namespace
 }
 
 //==============================================================================
-FastAudioType::FastAudioType (bool micAlone) : AudioIODeviceType (micAlone ? aloneName : sharedName), alone (micAlone),
+FastAudioType::FastAudioType() : AudioIODeviceType (name),
     watcher (juce::AudioIODeviceType::createAudioIODeviceType_WASAPI (juce::WASAPIDeviceMode::shared))
 {
     if (watcher != nullptr)
@@ -734,7 +652,7 @@ juce::AudioIODevice* FastAudioType::createDevice (const juce::String& output, co
     const auto o = found[0].names.indexOf (output), i = found[1].names.indexOf (input);
     if (o < 0 && i < 0)
         return nullptr;
-    return new FastDevice (getTypeName(), o >= 0 ? output : juce::String(), found[0].ids[o], i >= 0 ? input : juce::String(), found[1].ids[i], alone);
+    return new FastDevice (getTypeName(), o >= 0 ? output : juce::String(), found[0].ids[o], i >= 0 ? input : juce::String(), found[1].ids[i]);
 }
 
 juce::String findFlexAsioDevice (const juce::String& settings, bool input)
@@ -759,8 +677,7 @@ juce::String findFlexAsioDevice (const juce::String& settings, bool input)
 void DeviceManager::createAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& list)
 {
     AudioDeviceManager::createAudioDeviceTypes (list);
-    list.add (new FastAudioType (false));
-    list.add (new FastAudioType (true));
+    list.add (new FastAudioType());
 }
 
 } // namespace deadbeat

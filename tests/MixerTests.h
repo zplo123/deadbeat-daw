@@ -231,8 +231,10 @@ struct EffectTests final : juce::UnitTest
                 auto s = Stereo::noise (9600, 0.5f);
                 const auto before = s;
                 s.run (*effect, dry);
-                for (size_t i = 1000; i < s.l.size(); ++i)
-                    expectEquals (s.l[i], before.l[i - (size_t) effect->getLatency()]);
+                const auto late = (size_t) effect->getLatency();
+                expect (late < 4800, juce::String (info.name) + " is " + juce::String (late) + " samples late");
+                for (size_t i = juce::jmax ((size_t) 1000, late); i < s.l.size(); ++i)
+                    expectEquals (s.l[i], before.l[i - late]);
             }
 
             auto effect = Effect::create (type, 48000.0);
@@ -488,6 +490,181 @@ struct MoreEffectTests final : juce::UnitTest
 
         if (secondHalf)
         {
+            beginTest ("OTT does what the original does: these are measurements of it");
+            enum { depth, time, inGain, outGain, up, down, clean, gains, thresholds = gains + 3 };
+            const auto change = [] (double hz, double level, int band, std::initializer_list<std::pair<int, float>> more)
+            {
+                EffectSettings e (E::ott, more);
+                for (int b = 0; b < 3; ++b)
+                    if (b != band)
+                        e.values[(size_t) (gains + b)] = -60.0f;
+                auto s = Stereo::sine (72000, hz, (float) std::pow (10.0, level / 20.0));
+                s.run (*Effect::create (E::ott, 48000.0), e.values);
+                return toDb (s.level (hz, 48000, 24000)) - level;
+            };
+            struct Measured { double hz, level; int band; std::initializer_list<std::pair<int, float>> more; double found; };
+            for (const auto& m : { Measured { 40, -60, 0, {}, 25.35 },   Measured { 40, -39, 0, {}, 13.58 },  Measured { 40, -12, 0, {}, -11.70 },
+                                   Measured { 500, -60, 1, {}, 20.23 },  Measured { 500, -39, 1, {}, 9.31 },  Measured { 500, -12, 1, {}, -12.31 },
+                                   Measured { 8000, -60, 2, {}, 25.60 }, Measured { 8000, -42, 2, {}, 13.88 }, Measured { 8000, -12, 2, {}, -12.93 },
+                                   Measured { 40, -93, 0, {}, 49.58 },   Measured { 500, -63, 1, { { up, 200.0f } }, 35.66 }, Measured { 500, -12, 1, { { down, 50.0f } }, -1.50 },
+                                   Measured { 500, -12, 1, { { down, 200.0f } }, -12.31 }, Measured { 500, -30, 1, { { depth, 50.0f } }, 4.20 }, Measured { 8000, -60, 2, { { depth, 50.0f } }, 15.01 },
+                                   Measured { 500, -30, 1, { { thresholds + 1, 50.0f } }, -6.37 }, Measured { 500, -30, 1, { { thresholds + 1, 200.0f } }, 15.73 },
+                                   Measured { 40, 0, 0, { { thresholds, 50.0f } }, -26.42 }, Measured { 500, -48, 1, { { inGain, 8.3f } }, 17.61 } })
+                expectWithinAbsoluteError (change (m.hz, m.level, m.band, m.more), m.found, 0.08, juce::String (m.hz) + " Hz at " + juce::String (m.level) + " dB");
+
+            // How fast it lets go in a twentieth of a second, from the original at three settings of Time. The first moments are the filters ringing.
+            for (const auto& [percent, wanted] : { std::pair (100.0f, 6.705), std::pair (50.0f, 13.41), std::pair (550.0f, 1.22) })
+            {
+                Stereo s (72000);
+                for (size_t i = 0; i < s.l.size(); ++i)
+                {
+                    const auto level = i < 36000 ? 0.31623 : 0.0056234, p = juce::MathConstants<double>::twoPi * 600.0 * (double) i / 48000.0;
+                    s.l[i] = (float) (level * std::sin (p));
+                    s.r[i] = (float) (level * std::cos (p));
+                }
+                auto e = EffectSettings (E::ott, { { up, 0.0f }, { time, percent }, { gains, -60.0f }, { gains + 2, -60.0f }, { thresholds + 1, 50.0f } });
+                s.run (*Effect::create (E::ott, 48000.0), e.values);
+                const auto size = [&] (size_t i) { return toDb (std::hypot (s.l[i], s.r[i])); };
+                const auto settledThen = size (37440), after = size (37440 + 2400);
+                expectWithinAbsoluteError ((after - settledThen) / 0.99, wanted, 0.12, juce::String (percent) + "%");
+            }
+        }
+
+        if (secondHalf)
+        {
+            beginTest ("Altar Boy: pitch and formant move apart or together, and each mode lands on its notes");
+            // A voice: evenly spaced pushes through a throat that rings at two pitches
+            const auto sing = [] (size_t n, double rate, std::function<double (double)> hzAt)
+            {
+                Stereo v (n);
+                auto phase = 0.0;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    const auto hz = hzAt ((double) i / rate);
+                    phase += hz / rate;
+                    auto x = 0.0;
+                    for (int h = 1; h * hz < 6000.0; ++h)
+                    {
+                        const auto f = h * hz;
+                        const auto shape = std::exp (-juce::square ((f - 700.0) / 220.0)) + 0.5 * std::exp (-juce::square ((f - 2400.0) / 350.0)) + 0.02;
+                        x += shape * std::sin (juce::MathConstants<double>::twoPi * h * phase);
+                    }
+                    v.l[i] = v.r[i] = (float) (0.12 * x);
+                }
+                return v;
+            };
+            const auto pitchOf = [] (const Stereo& v, size_t from, double rate, double near)
+            {
+                const auto around = rate / near;
+                const auto n = (size_t) (0.05 * rate);
+                const auto off = [&] (size_t lag) { auto d = 0.0; for (size_t i = 0; i < n; ++i) d += juce::square ((double) v.l[from + i] - v.l[from + i + lag]); return d; };
+                auto best = (size_t) (around * 0.75);
+                for (auto lag = best; lag <= (size_t) (around * 1.35); ++lag)
+                    if (off (lag) < off (best))
+                        best = lag;
+                const auto a = off (best - 1), b = off (best), c = off (best + 1);
+                return rate / ((double) best + 0.5 * (a - c) / (a - 2.0 * b + c));
+            };
+            // Where the throat rings: the middle of the energy around the lower of the two
+            const auto throat = [] (const Stereo& v, size_t from, double hz, double rate)
+            {
+                auto sum = 0.0, all = 0.0;
+                for (int h = 1; h * hz < 1300.0; ++h)
+                    if (h * hz > 250.0)
+                    {
+                        const auto e = juce::square (v.level (h * hz, from, (size_t) (rate * 0.3), rate));
+                        sum += e * h * hz;
+                        all += e;
+                    }
+                return sum / all;
+            };
+            const auto play = [] (Stereo v, std::initializer_list<std::pair<int, float>> changes, double rate = 48000.0, bool live = false)
+            {
+                v.run (*Effect::create (E::altarBoy, rate, live), EffectSettings (E::altarBoy, changes).values);
+                return v;
+            };
+            const auto cents = [] (double a, double b) { return 1200.0 * std::log2 (a / b); };
+
+            for (const auto rate : { 44100.0, 48000.0, 96000.0 })
+                for (const auto live : { false, true })
+                    for (const auto hz : { 98.0, 147.0, 233.0, 392.0 })
+                        for (const auto st : { -12.0f, -5.0f, 0.0f, 4.0f, 7.0f, 12.0f })
+                        {
+                            const auto v = play (sing ((size_t) rate, rate, [=] (double) { return hz; }), { { 0, st } }, rate, live);
+                            const auto wanted = hz * std::exp2 (st / 12.0);
+                            const auto found = pitchOf (v, (size_t) (rate * 0.6), rate, wanted);
+                            expect (std::abs (cents (found, wanted)) < 6.0, juce::String (hz) + " Hz moved " + juce::String (st) + " came out " + juce::String (found, 1) + (live ? " live" : ""));
+                        }
+
+            const auto voice = sing (48000 * 2, 48000.0, [] (double) { return 120.0; });
+            const auto was = throat (voice, 48000, 120.0, 48000.0);
+            const auto moved = [&] (std::initializer_list<std::pair<int, float>> changes, double hz) { return 12.0 * std::log2 (throat (play (voice, changes), 48000, hz, 48000.0) / was); };
+            const auto kept = moved ({ { 0, 7.0f } }, 120.0 * std::exp2 (7.0 / 12.0)), linked = moved ({ { 0, 5.0f }, { 2, 1.0f } }, 120.0 * std::exp2 (5.0 / 12.0));
+            const auto deeper = moved ({ { 1, -4.0f } }, 120.0), higher = moved ({ { 1, 4.0f } }, 120.0);
+            logMessage ("    the throat moves " + juce::String (kept, 1) + " st with pitch +7, " + juce::String (linked, 1) + " with pitch +5 linked, " + juce::String (deeper, 1) + " with formant -4, " + juce::String (higher, 1) + " with formant +4");
+            expect (std::abs (kept) < 1.6, "pitch leaves the character alone");
+            expect (std::abs (linked - 5.0) < 1.6, "linked moves both");
+            expect (std::abs (deeper + 4.0) < 1.6 && std::abs (higher - 4.0) < 1.6, "formant moves the character");
+            expect (std::abs (cents (pitchOf (play (voice, { { 1, -4.0f } }), 48000, 48000.0, 120.0), 120.0)) < 6.0, "and not the pitch");
+
+            // Loudness stays close, and nothing at all is close to the voice itself
+            const auto plain = play (voice, {});
+            for (const auto st : { -12.0f, -5.0f, 5.0f, 12.0f })
+            {
+                const auto change = toDb (play (voice, { { 0, st } }).rms (48000, 24000) / voice.rms (48000, 24000));
+                logMessage ("    pitch " + juce::String (st) + ": " + juce::String (change, 1) + " dB");
+                expect (std::abs (change) < 4.0);
+            }
+            expect (std::abs (toDb (plain.rms (48000, 24000) / voice.rms (48000, 24000))) < 0.5);
+
+            // Quantize sits on the nearest semitone however the voice moves, and Robot on one note
+            const auto wobbly = sing (48000 * 3, 48000.0, [] (double t) { return 220.0 * std::exp2 ((0.05 + 0.35 * std::sin (juce::MathConstants<double>::twoPi * 5.0 * t)) / 12.0); });
+            const auto flat = play (wobbly, { { 3, 1.0f } }), up = play (wobbly, { { 0, 3.0f }, { 3, 1.0f } });
+            const auto slide = sing (48000 * 3, 48000.0, [] (double t) { return 110.0 * std::exp2 (t / 3.0); });
+            const auto robot = play (slide, { { 3, 2.0f } }), low = play (slide, { { 0, -12.0f }, { 3, 2.0f } });
+            auto worst = 0.0, worstUp = 0.0, worstRobot = 0.0, worstLow = 0.0;
+            for (size_t at = 30000; at < 120000; at += 3000)
+            {
+                worst = juce::jmax (worst, std::abs (cents (pitchOf (flat, at, 48000.0, 220.0), 220.0)));
+                worstUp = juce::jmax (worstUp, std::abs (cents (pitchOf (up, at, 48000.0, 261.63), 261.63)));
+                worstRobot = juce::jmax (worstRobot, std::abs (cents (pitchOf (robot, at, 48000.0, 523.25), 523.25)));
+                worstLow = juce::jmax (worstLow, std::abs (cents (pitchOf (low, at, 48000.0, 261.63), 261.63)));
+            }
+            logMessage ("    furthest off: quantize " + juce::String (worst, 1) + " cents, up three " + juce::String (worstUp, 1) + ", robot " + juce::String (worstRobot, 1) + ", an octave down " + juce::String (worstLow, 1));
+            expect (worst < 12.0 && worstUp < 12.0 && worstRobot < 12.0 && worstLow < 12.0);
+
+            // Drive adds overtones without getting much louder
+            const auto overtone = [&] (float drive)
+            {
+                auto s = Stereo::sine (96000, 200.0, 0.25f);
+                s.run (*Effect::create (E::altarBoy, 48000.0), EffectSettings (E::altarBoy, { { 4, drive } }).values);
+                return std::pair (toDb (s.level (600.0, 48000, 48000) / s.level (200.0, 48000, 48000)), toDb (s.rms (48000, 48000) / (0.25 * 0.70711)));
+            };
+            const auto clean = overtone (0.0f), some = overtone (4.0f), most = overtone (10.0f);
+            logMessage ("    drive: third overtone " + juce::String (clean.first, 1) + ", " + juce::String (some.first, 1) + ", " + juce::String (most.first, 1) + " dB, loudness " + juce::String (some.second, 1) + ", " + juce::String (most.second, 1));
+            expect (clean.first < -50.0 && some.first > clean.first + 10.0 && most.first > some.first + 6.0);
+            expect (std::abs (some.second) < 5.0 && std::abs (most.second) < 9.0);
+
+            // Speech that leaps about and breaks off never clicks out or breaks
+            for (const auto live : { true, false })
+                for (int seed = 1; seed <= 8; ++seed)
+                {
+                    juce::Random random (seed);
+                    std::vector<double> hz (150);
+                    for (auto& h : hz)
+                        h = 75.0 * std::exp2 (random.nextDouble() * 3.0);
+                    auto v = sing (48000 * 5, 48000.0, [&] (double t) { return hz[(size_t) (t / 0.05) % hz.size()]; });
+                    for (size_t i = 0; i < v.l.size(); ++i)
+                        if ((i / 6000) % 5 == 4)
+                            v.l[i] = v.r[i] = 0.02f * (random.nextFloat() - 0.5f);
+                    const auto loudest = v.peak();
+                    const auto done = play (v, { { 0, random.nextFloat() * 24.0f - 12.0f }, { 1, random.nextFloat() * 24.0f - 12.0f }, { 3, (float) (seed % 3) } }, 48000.0, live);
+                    expect (done.isFinite() && done.peak() < 3.0f * loudest, juce::String (done.peak() / loudest) + " times as loud, seed " + juce::String (seed));
+                }
+        }
+
+        if (secondHalf)
+        {
             beginTest ("Auto-tune: at full it locks every note to the key, and turned down it lets the voice move");
             {
                 // Like a voice: a pitch that moves, with overtones that fade as they go up
@@ -673,12 +850,51 @@ struct MoreEffectTests final : juce::UnitTest
             record.run (*vinyl, EffectSettings (E::vinyl, { { 0, 100.0f } }).values);
             expect (record.rms (60000, 20000) > 1.0e-4 && record.rms (48000 * 4, 48000) < 1.0e-6);
 
+            // A warped record bends the pitch enough to hear, and more the further it's turned
+            const auto getBend = [] (float warp)
+            {
+                auto tone = Stereo::sine (48000 * 4, 1000.0, 0.3f);
+                tone.run (*Effect::create (E::vinyl, 48000.0), EffectSettings (E::vinyl, { { 0, 0.0f }, { 1, 0.0f }, { 2, warp } }).values);
+                std::vector<double> crossings;
+                for (size_t i = 24000; i + 1 < tone.l.size(); ++i)
+                    if (tone.l[i] < 0.0f && tone.l[i + 1] >= 0.0f)
+                        crossings.push_back ((double) i + tone.l[i] / (tone.l[i] - tone.l[i + 1]));
+                auto low = 1.0e9, high = 0.0;
+                for (size_t i = 0; i + 40 < crossings.size(); ++i)
+                {
+                    const auto hz = 40.0 * 48000.0 / (crossings[i + 40] - crossings[i]);
+                    low = juce::jmin (low, hz);
+                    high = juce::jmax (high, hz);
+                }
+                return 1200.0 * std::log2 (high / low);
+            };
+            const auto flat = getBend (0.0f), some = getBend (25.0f), most = getBend (100.0f);
+            logMessage ("    warp: " + juce::String (flat, 1) + ", " + juce::String (some, 1) + ", " + juce::String (most, 1) + " cents from lowest to highest");
+            expect (flat < 1.0 && some > 25.0 && most > 100.0 && most < 300.0);
+
             // Shaped by the voice: silent without one, and at the chosen note with one
             auto voice = Stereo::noise (96000, 0.3f);
             voice.run (*Effect::create (E::vocoder, 48000.0), EffectSettings (E::vocoder, { { 0, 48.0f }, { 1, 0.0f }, { 2, 0.0f } }).values);
             const auto onNote = voice.level (261.3, 48000, 48000);
             logMessage ("    vocoder: " + juce::String (toDb (voice.rms (48000, 48000)), 1) + " dB from noise at -15 dB");
             expect (onNote > 4.0 * voice.level (300.0, 48000, 48000) && voice.rms (48000, 48000) > 0.02 && voice.peak() < 2.0f);
+
+            // Low sounds stay low and high ones high, it's as loud for a quiet voice as it's useful to be, and it fills both sides
+            for (const auto [in, other] : { std::pair (400.0, 3000.0), { 3000.0, 400.0 } })
+            {
+                auto tone = Stereo::sine (96000, in, 0.2f);
+                tone.run (*Effect::create (E::vocoder, 48000.0), EffectSettings (E::vocoder, { { 1, 2.0f }, { 2, 0.0f } }).values);
+                const auto near = [&] (double hz) { auto sum = 0.0; for (int k = -12; k <= 12; ++k) sum += juce::square (tone.level (hz * std::exp2 (k / 48.0), 48000, 48000)); return std::sqrt (sum); };
+                expect (near (in) > 8.0 * near (other), "a voice at " + juce::String (in));
+            }
+            auto loud = Stereo::noise (96000, 0.3f), quiet = Stereo::noise (96000, 0.03f), none = Stereo::noise (96000, 0.0f);
+            for (auto* s : { &loud, &quiet, &none })
+                s->run (*Effect::create (E::vocoder, 48000.0), EffectSettings (E::vocoder).values);
+            expect (toDb (loud.rms (48000, 48000) / quiet.rms (48000, 48000)) < 14.0 && none.rms (0, 96000) < 1.0e-4);
+            auto apart = 0.0;
+            for (size_t i = 48000; i < 96000; ++i)
+                apart += juce::square (loud.l[i] - loud.r[i]);
+            expect (std::sqrt (apart / 48000.0) > 0.1 * loud.rms (48000, 48000), "wide");
         }
     }
 };

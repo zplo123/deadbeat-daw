@@ -10,12 +10,14 @@
 #include "MidiKeys.h"
 #include "MixerView.h"
 #include "NavBar.h"
+#include "ChainShelf.h"
 #include "PatchShelf.h"
 #include "PianoRoll.h"
 #include "PlaylistView.h"
 #include "PopWindow.h"
 #include "ProjectDocument.h"
 #include "SampleBrowser.h"
+#include "SettingsPanel.h"
 #include "SynthView.h"
 #include "engine/Export.h"
 #include "engine/FastAudio.h"
@@ -27,19 +29,21 @@ namespace deadbeat
 
 juce::String getLatencyKey (juce::AudioDeviceManager&);      // for the device as it's set now, or empty if there's none
 
-// The whole window: the transport and toolbar along the top, and a desk below them where the playlist, editor and mixer are pop-up windows.
+// The whole window: the transport and toolbar along the top, and a desk below them where the playlist, editor, mixer and shaper are pop-up windows.
 class MainComponent final : public juce::Component, private juce::Timer, private juce::ChangeListener
 {
 public:
-    enum class Pop { playlist, editor, mixer };     // as on the toolbar
-    static constexpr int numPops = 3;
+    enum class Pop { playlist, editor, mixer, effects };    // the first ones as on the toolbar, and from the last on, one for each of the mixer's own windows
+    static constexpr int numPops = (int) Pop::effects + MixerView::numWindows;
 
     explicit MainComponent (juce::PropertiesFile& settings, bool openAudio = true);
     ~MainComponent() override;
 
     std::function<void (const juce::String&)> onTitleChange;
+    std::function<void (const juce::URL&)> onWebPage = [] (const juce::URL& page) { page.launchInDefaultBrowser(); };
 
     void openFile (const juce::File&);
+    void carryOut (std::vector<assistant::Request>);      // what was typed, as one change, so one undo takes it all back
     void exportTo (const juce::File&);
     void importAudio (const juce::StringArray& files, int step, std::uint32_t track);      // onto a new track if that one can't take it
     void addTrack (Pattern::Kind, const SynthPatch& = SynthPatch::factory ("Blank"));
@@ -51,6 +55,8 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
     void mouseDown (const juce::MouseEvent&) override;  // anywhere in the window
 
+    void changeKey (int root, bool minor);                // and moves every melody, chord and bassline into it
+
 private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -58,6 +64,7 @@ private:
     void startAudio();
     void applyProject();                          // shows and plays whatever has changed
     void editProject (std::function<void (Project&)> edit);
+    void showKeyMenu();
     void editSong (std::function<void (Song&)> edit);
     void editSynth (std::function<void (SynthPatch&)> edit);
     void undo (bool redo);
@@ -93,12 +100,15 @@ private:
     bool isEditing (Pattern::Kind, bool sound) const;     // in the editor
     void showSong();                              // and everything else that depends on what's being worked on
     void showEditor();
-    juce::String getEditorTip() const;
 
     void showAddMenu (juce::Component& near);
     void showTrackMenu (std::uint32_t track, juce::Component& near);
+    void duplicateTrack (std::uint32_t track, bool withClips);
     void showClipMenu();
     void showLengthMenu();
+    void renameTrack (std::uint32_t id, juce::Component& near);
+    void showChainMenu (int channel, juce::Component& near);
+    void saveChain (int channel, juce::Component& near);
     void askForName (juce::Component& near, const juce::String& now, std::function<void (const juce::String&)>);
 
     void addPatches (juce::PopupMenu&, int now, std::function<void (int index)>);
@@ -111,6 +121,8 @@ private:
     void releaseTyped();                          // lets go of letters that are no longer held down
 
     void showFileMenu();
+    void showSettings (bool);
+    void setLook (const theme::Look&);
     void showAudioSettings();
     Latency getLatency();
     LatencyView::State getLatencyState();
@@ -127,17 +139,29 @@ private:
     void loadInBackground (const juce::String& path, Loaded, double longestSeconds = longestHit);
     void loadPads();
     void publishKit (int machine);
+    SamplePtr findShaped (const PadSettings&, const SamplePtr& raw) const;                  // null if it needs making
+    void finishShapes();                          // makes any that aren't ready, for export
+    void auditionHit (SamplePtr, const PadSettings&);
     void showDrums();
     void showSendMenu();
     void browseFor (int pad);                     // opens the list of sounds for a drum
     void useSample (const juce::String& path);    // for that drum
     void auditionSample (const juce::String& path);
     void showKitMenu();
+    void showBeatsMenu();
+    void useBeat (int);                                   // one of the ready-made drum patterns
+    int lastBeat = -1;                                    // the last of them that was on show
     void fillKit (int machine, int genre);
     void fillStarterKit (Project&, int machine);  // the drums every drum machine starts with
     int getStarterGenre() const;                  // -1 if there are no drums to be had
     void scanLibrary (const juce::File& folder);
     void chooseLibraryFolder();
+
+    // In MainAssistant.cpp
+    void startAssistant();
+    void ask (const juce::String& typed);
+    void follow (const assistant::Outcome&);
+    bool useKit (Project&, int machine, const juce::String& genre);
 
     // In MainStudio.cpp
     void startStudio (bool openAudio);
@@ -178,7 +202,12 @@ private:
 
     HeaderBar header;
     NavBar nav;
-    HelpLine help;
+    SettingsPanel lookPanel;
+    AskReply reply;
+    Pointer pointer;
+    assistant::Reader reader;
+    std::vector<assistant::Outcome::Choice> choices;      // what it's asking
+    std::vector<assistant::Request> waiting;              // the rest of what was typed, for after that
     PlaylistView playlist;
     DrumSheet drums;
     PianoRollView roll;
@@ -197,6 +226,7 @@ private:
     std::array<std::unique_ptr<PopWindow>, numPops> pops;    // after what's in them, so they let go of it first
     Pop front = Pop::playlist;
     PatchShelf shelf;
+    ChainShelf chains;
     juce::Component::SafePointer<juce::DialogWindow> audioWindow;
 
     std::optional<int> measuredLatency;           // for the device as it's set now
@@ -254,6 +284,10 @@ private:
     std::array<std::array<SamplePtr, numPads>, maxDrums> samples;
     std::array<std::array<juce::String, numPads>, maxDrums> sampleNotes;    // what to say where there's no sample
     std::array<KitPtr, maxDrums> kits;
+    struct Shaped { PadSettings of; SamplePtr raw, sound; };
+    std::array<std::array<Shaped, numPads>, maxDrums> shaped;               // what the sampler last made for each drum
+    std::array<std::array<bool, numPads>, maxDrums> shaping {};             // being made now
+    int auditions = 0;                            // counts them, so a slow one doesn't play after a newer one
     LibraryPtr library;
     juce::Random random;
     bool wantsStarterKit = false;                 // fill an empty new project once the library is ready

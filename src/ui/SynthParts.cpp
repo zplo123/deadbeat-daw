@@ -9,23 +9,29 @@ namespace
 
     void drawFrame (juce::Graphics& g, juce::Rectangle<int> area)
     {
-        g.setColour (theme::edge);
-        g.drawRect (area.toFloat(), 1.5f);
+        theme::frameWell (g, area.toFloat());
     }
 
     void drawGrip (juce::Graphics& g, juce::Point<float> at)
     {
-        const auto box = juce::Rectangle<float> (10.0f, 10.0f).withCentre (at);
-        g.setColour (theme::redText);
-        g.fillRect (box);
-        g.setColour (theme::bone);
-        g.drawRect (box, 1.5f);
+        const auto box = juce::Rectangle<float> (9.0f, 9.0f).withCentre (at);
+        g.setColour (theme::back);
+        g.fillEllipse (box.expanded (2.0f));
+        g.setColour (theme::ink);
+        g.drawEllipse (box.reduced (0.5f), 2.0f);
     }
 
     void drawHead (juce::Graphics& g, float x, int height)
     {
-        g.setColour (juce::Colours::white);
+        g.setColour (theme::ink);
         g.fillRect (x - 1.0f, 0.0f, 2.0f, (float) height);
+    }
+
+    // Short enough for a badge
+    juce::String sourceBadge (int s)
+    {
+        return s == source::velocity ? "V" : s == source::wheel ? "W" : s >= source::macros ? "M" + juce::String (s - source::macros + 1)
+             : s >= source::lfos ? "L" + juce::String (s - source::lfos + 1) : "E" + juce::String (s + 1);
     }
 
     bool hasMoved (float a, float b)    { return std::abs (a - b) > 0.002f; }
@@ -78,6 +84,8 @@ void SynthKnob::setParam (int p)
 void SynthKnob::refresh()
 {
     setValue (face.patch.values[(size_t) index], juce::dontSendNotification);
+    if (pointed >= 0 && ! isMouseOver())
+        pointed = -1;
     setTitle (paramLabel (face.patch, index));
     setTooltip (getTitle());
     repaint();
@@ -95,27 +103,62 @@ void SynthKnob::animate()
 
 juce::String SynthKnob::getTextFromValue (double v)    { return paramText (face.patch, index, (float) v); }
 
+std::vector<int> SynthKnob::getLinks() const
+{
+    std::vector<int> all;
+    for (int i = 0; i < (int) face.patch.links.size() && (int) all.size() < maxBadges; ++i)
+        if (face.patch.links[(size_t) i].target == index)
+            all.push_back (i);
+    return all;
+}
+
+juce::Rectangle<float> SynthKnob::getBadge (int place) const
+{
+    // Down the right side first, then the left
+    const auto x = place < 2 ? (float) getWidth() - 17.0f : 0.0f, y = place % 2 == 0 ? 0.0f : 29.0f;
+    return { x, y, 17.0f, 13.0f };
+}
+
+int SynthKnob::findBadge (juce::Point<float> at) const
+{
+    const auto all = getLinks();
+    for (size_t i = 0; i < all.size(); ++i)
+        if (getBadge ((int) i).expanded (1.0f).contains (at))
+            return all[i];
+    return -1;
+}
+
+void SynthKnob::point (int link)
+{
+    if (std::exchange (pointed, link) != link)
+        repaint();
+}
+
+void SynthKnob::setAmount (int link, float to)
+{
+    face.onEdit ([link, to, i = index] (SynthPatch& p)
+    {
+        if (link < (int) p.links.size() && p.links[(size_t) link].target == i)
+            p.links[(size_t) link].amount = to;
+    });
+}
+
 void SynthKnob::paint (juce::Graphics& g)
 {
     if (face.armed >= 0 && SynthPatch::canLink (face.armed, index))
-        g.fillAll (theme::blood);
+    {
+        const auto area = getLocalBounds().toFloat();
+        theme::drawBlock (g, area, isMouseOver() ? theme::dim : theme::back, theme::accent, 6.0f);
+    }
 
     auto area = getLocalBounds();
-    const auto value = area.removeFromBottom (13), name = area.removeFromBottom (15);
-    const auto centre = juce::Point<float> ((float) area.getCentreX(), (float) area.getY() + 23.0f);
+    const auto value = area.removeFromBottom (14), name = area.removeFromBottom (14);
+    const auto centre = juce::Point<float> ((float) area.getCentreX(), (float) area.getY() + 22.0f);
     const auto position = (float) getValue();
-    const auto ring = [&] (float radius, float from, float to, juce::Colour colour, float thickness)
-    {
-        juce::Path p;
-        p.addCentredArc (centre.x, centre.y, radius, radius, 0.0f, turnStart + turn * juce::jmin (from, to), turnStart + turn * juce::jmax (from, to), true);
-        g.setColour (colour);
-        g.strokePath (p, juce::PathStrokeType (thickness));
-    };
+    theme::drawKnob (g, centre, 16.5f, position, param::isPitch (index) ? 0.5f : 0.0f, turnStart, turnStart + turn);
 
-    ring (14.0f, 0.0f, 1.0f, juce::Colour (0xff48282c), 3.5f);
-    ring (14.0f, param::isPitch (index) ? 0.5f : 0.0f, position, theme::bone, 3.5f);
-
-    if (face.patch.isLinked (index))
+    const auto all = getLinks();
+    if (! all.empty())
     {
         auto low = 0.0f, high = 0.0f;
         for (const auto& l : face.patch.links)
@@ -127,33 +170,72 @@ void SynthKnob::paint (juce::Graphics& g)
                 high += both ? std::abs (reach) : juce::jmax (0.0f, reach);
             }
         // Never so small that a link can't be seen
-        ring (20.0f, juce::jlimit (0.0f, 1.0f, position + low - 0.01f), juce::jlimit (0.0f, 1.0f, position + high + 0.01f), theme::redText, 3.0f);
+        juce::Path ring;
+        ring.addCentredArc (centre.x, centre.y, 20.0f, 20.0f, 0.0f, turnStart + turn * juce::jlimit (0.0f, 1.0f, position + low - 0.01f), turnStart + turn * juce::jlimit (0.0f, 1.0f, position + high + 0.01f), true);
+        g.setColour (theme::ink);
+        g.strokePath (ring, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         if (shown >= 0.0f)
+            g.fillEllipse (juce::Rectangle<float> (6.5f, 6.5f).withCentre (centre.getPointOnCircumference (20.0f, turnStart + turn * shown)));
+
+        for (size_t i = 0; i < all.size(); ++i)
         {
-            const auto dot = centre.getPointOnCircumference (20.0f, turnStart + turn * shown);
-            g.setColour (theme::redText);
-            g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (dot));
+            const auto lit = all[i] == (held >= 0 ? held : pointed);
+            const auto box = getBadge ((int) i);
+            g.setColour (theme::drawKey (g, theme::Key::action, box, lit, false, false, theme::isMachine() ? 2.5f : 4.0f));
+            g.setFont (theme::heading (11.5f));
+            g.drawText (sourceBadge (face.patch.links[(size_t) all[i]].source), box, juce::Justification::centred, false);
         }
     }
 
-    const auto angle = turnStart + turn * position;
-    g.setColour (theme::bone);
-    g.drawLine ({ centre.getPointOnCircumference (3.0f, angle), centre.getPointOnCircumference (10.5f, angle) }, 3.0f);
-    g.setFont (theme::heading (15.0f));
-    g.drawFittedText (paramName (face.patch, index), name, juce::Justification::centred, 1, 0.7f);
-    g.setFont (theme::typed (12.5f));
-    g.drawText (getTextFromValue (getValue()), value, juce::Justification::centred, false);
+    // While a badge is being used, its link takes the place of the knob's own name and value
+    const auto link = held >= 0 ? held : pointed;
+    const auto onLink = link >= 0 && link < (int) face.patch.links.size();
+    g.setColour (onLink ? theme::accent : theme::ink);
+    g.setFont (theme::heading (14.0f));
+    g.drawFittedText (onLink ? face.patch.sourceName (face.patch.links[(size_t) link].source) : paramName (face.patch, index), name, juce::Justification::centred, 1, 0.7f);
+    g.setColour (onLink ? theme::ink : theme::mid);
+    g.setFont (theme::typed (12.0f));
+    g.drawText (onLink ? linkText (face.patch.links[(size_t) link]) : getTextFromValue (getValue()), value, juce::Justification::centred, false);
+}
+
+void SynthKnob::mouseMove (const juce::MouseEvent& e)    { point (findBadge (e.position)); }
+void SynthKnob::mouseExit (const juce::MouseEvent&)      { point (-1); }
+
+void SynthKnob::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (findBadge (e.position) < 0)
+        Slider::mouseDoubleClick (e);
+}
+
+void SynthKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (const auto link = findBadge (e.position); link >= 0)
+        return setAmount (link, juce::jlimit (-1.0f, 1.0f, face.patch.links[(size_t) link].amount + (wheel.isReversed ? -wheel.deltaY : wheel.deltaY) * 0.1f));
+    Slider::mouseWheelMove (e, wheel);
 }
 
 void SynthKnob::mouseDown (const juce::MouseEvent& e)
 {
+    if (const auto link = findBadge (e.position); link >= 0 && face.armed < 0)
+    {
+        linking = true;
+        if (e.mods.isPopupMenu())
+        {
+            pointed = -1;
+            return face.onEdit ([link] (SynthPatch& p) { if (link < (int) p.links.size()) p.links.erase (p.links.begin() + link); });
+        }
+        held = link;
+        amount = face.patch.links[(size_t) link].amount;
+        lastY = e.position.y;
+        return repaint();
+    }
     linking = face.armed >= 0 || e.mods.isPopupMenu();
     if (face.armed >= 0)
         return face.link (index);
     if (linking)
     {
         juce::PopupMenu menu;
-        menu.addItem ("Automate this in the song", [this] { face.onAutomate (index); });
+        menu.addItem ("Automate", [this] { face.onAutomate (index); });
         menu.addItem ("Back to " + paramText (face.patch, index, ParamInfo::get (index).initial), [this] { face.set (index, ParamInfo::get (index).initial); });
         if (const auto macro = index - param::macros; macro >= 0 && macro < param::numMacros)
             menu.addItem ("Rename", [this, macro]
@@ -168,12 +250,25 @@ void SynthKnob::mouseDown (const juce::MouseEvent& e)
     Slider::mouseDown (e);
 }
 
-void SynthKnob::mouseDrag (const juce::MouseEvent& e)    { if (! linking) Slider::mouseDrag (e); }
+void SynthKnob::mouseDrag (const juce::MouseEvent& e)
+{
+    if (held >= 0)
+    {
+        amount = juce::jlimit (-1.0f, 1.0f, amount + (lastY - e.position.y) / (e.mods.isShiftDown() || e.mods.isCtrlDown() ? 900.0f : 130.0f));
+        lastY = e.position.y;
+        return setAmount (held, std::round (amount * 100.0f) / 100.0f);
+    }
+    if (! linking)
+        Slider::mouseDrag (e);
+}
 
 void SynthKnob::mouseUp (const juce::MouseEvent& e)
 {
+    if (std::exchange (held, -1) >= 0)
+        point (findBadge (e.position));
     if (! std::exchange (linking, false))
         Slider::mouseUp (e);
+    repaint();
 }
 
 //==============================================================================
@@ -191,7 +286,7 @@ void WavePicture::refresh()
         waves = findTable (face.patch, osc);
         stack = {};
     }
-    shown = { face.patch.values[(size_t) param::osc (osc, param::pos)], face.patch.values[(size_t) param::osc (osc, param::warp)] };
+    shown = { face.live[(size_t) param::osc (osc, param::pos)], face.live[(size_t) param::osc (osc, param::warp)] };
     repaint();
 }
 
@@ -219,7 +314,8 @@ juce::Path WavePicture::getWave (float place, float warp) const
     for (int i = 0; i <= points; ++i)
     {
         const auto x = (float) i / (float) points;
-        const auto time = warpedTime (face.patch.warp[(size_t) osc], 0.008f + 0.984f * x, warp);     // without the jump back to the start
+        const auto type = face.patch.warp[(size_t) osc];
+        const auto time = warpedTime (type == Warp::grain ? Warp::none : type, 0.008f + 0.984f * x, warp);     // without the jump back to the start
         const auto sample = juce::jlimit (0, Wavetable::size - 1, (int) (time * (float) Wavetable::size));
         const juce::Point<float> p (left + x * wide, middle - tall * (a[sample] + (b[sample] - a[sample]) * (at - (float) first)));
         i == 0 ? path.startNewSubPath (p) : path.lineTo (p);
@@ -231,20 +327,20 @@ void WavePicture::paint (juce::Graphics& g)
 {
     const auto warp = face.patch.values[(size_t) param::osc (osc, param::warp)];
     const auto scale = g.getInternalContext().getPhysicalPixelScaleFactor();
-    const auto wanted = std::tuple (face.patch.warp[(size_t) osc], face.patch.warp[(size_t) osc] == Warp::none ? 0.0f : warp, getWidth(), getHeight(), scale);
+    const auto wanted = std::tuple (face.patch.warp[(size_t) osc], face.patch.warp[(size_t) osc] == Warp::none || face.patch.warp[(size_t) osc] == Warp::grain ? 0.0f : warp, getWidth(), getHeight(), scale);
     if (drawn != wanted || stack.isNull())
     {
         drawn = wanted;
         stack = juce::Image (juce::Image::RGB, juce::jmax (1, juce::roundToInt ((float) getWidth() * scale)), juce::jmax (1, juce::roundToInt ((float) getHeight() * scale)), true);
         juce::Graphics s (stack);
         s.addTransform (juce::AffineTransform::scale (scale));
-        s.fillAll (theme::ink);
-        s.setColour (juce::Colour (0xff8f2a33));
+        s.fillAll (theme::screen);
+        s.setColour (theme::screen.interpolatedWith (theme::accent, 0.42f));
         for (int i = 12; i >= 0; --i)
             s.strokePath (getWave ((float) i / 12.0f, warp), juce::PathStrokeType (1.2f));
     }
     g.drawImage (stack, getLocalBounds().toFloat());
-    g.setColour (juce::Colours::white);
+    g.setColour (theme::accent);
     g.strokePath (getWave (shown.first, shown.second), juce::PathStrokeType (2.5f, juce::PathStrokeType::curved));
     drawFrame (g, getLocalBounds());
 }
@@ -281,8 +377,8 @@ void FilterPicture::animate()
 void FilterPicture::paint (juce::Graphics& g)
 {
     const auto w = (float) getWidth(), h = (float) getHeight();
-    g.fillAll (theme::ink);
-    g.setColour (theme::rule);
+    g.fillAll (theme::screen);
+    g.setColour (theme::low);
     for (const auto hz : { 100.0f, 1000.0f, 10000.0f })
         g.fillRect (w * std::log (hz / 20.0f) / std::log (1000.0f), 0.0f, 1.0f, h);
     g.fillRect (0.0f, h * 0.36f, w, 1.0f);
@@ -290,16 +386,16 @@ void FilterPicture::paint (juce::Graphics& g)
     juce::Path line;
     for (float x = 0.0f; x <= w; x += 2.0f)
     {
-        const auto db = filterDb (face.patch.filter[(size_t) index], shown.first, shown.second, toHz (x / w));
+        const auto db = juce::jlimit (-90.0f, 60.0f, filterDb (face.patch.filter[(size_t) index], shown.first, shown.second, toHz (x / w)));
         const auto y = juce::jlimit (3.0f, h + 3.0f, h * (0.36f - db / 72.0f));
         x == 0.0f ? line.startNewSubPath (x, y) : line.lineTo (x, y);
     }
     auto fill = line;
     fill.lineTo (w, h + 3.0f);
     fill.lineTo (0.0f, h + 3.0f);
-    g.setColour (theme::oxblood);
+    g.setColour (theme::accent.withAlpha (0.14f));
     g.fillPath (fill);
-    g.setColour (theme::redText);
+    g.setColour (theme::accent);
     g.strokePath (line, juce::PathStrokeType (2.5f));
     drawFrame (g, getLocalBounds());
 }
@@ -360,10 +456,10 @@ void EnvelopePicture::paint (juce::Graphics& g)
     for (int i = 1; i <= 16; ++i)
         line.lineTo (s.hold + (s.release - s.hold) * (float) i / 16.0f, s.bottom + (s.sustain - s.bottom) * envelopeFall ((float) i / 16.0f));
 
-    g.fillAll (theme::ink);
-    g.setColour (theme::oxblood);
+    g.fillAll (theme::screen);
+    g.setColour (theme::accent.withAlpha (0.14f));
     g.fillPath (line);
-    g.setColour (theme::bone);
+    g.setColour (theme::accent);
     g.strokePath (line, juce::PathStrokeType (2.5f));
     drawGrip (g, { s.attack, s.top });
     drawGrip (g, { s.decay, s.sustain });
@@ -450,8 +546,8 @@ void LfoPicture::paint (juce::Graphics& g)
 {
     const auto& shape = face.patch.lfos[(size_t) index];
     const auto w = (float) getWidth(), h = (float) getHeight();
-    g.fillAll (theme::ink);
-    g.setColour (theme::rule);
+    g.fillAll (theme::screen);
+    g.setColour (theme::low);
     for (int i = 1; i < 4; ++i)
         g.fillRect (w * (float) i / 4.0f, 0.0f, 1.0f, h);
     g.fillRect (0.0f, h * 0.5f, w, 1.0f);
@@ -472,9 +568,9 @@ void LfoPicture::paint (juce::Graphics& g)
     auto fill = line;
     fill.lineTo (w, h);
     fill.lineTo (0.0f, h);
-    g.setColour (theme::oxblood);
+    g.setColour (theme::accent.withAlpha (0.14f));
     g.fillPath (fill);
-    g.setColour (theme::bone);
+    g.setColour (theme::accent);
     g.strokePath (line, juce::PathStrokeType (2.5f));
     for (const auto& p : shape.points)
     {
@@ -553,12 +649,14 @@ void LinkButton::setSource (int s, const juce::String& t)
 void LinkButton::paint (juce::Graphics& g)
 {
     const auto lit = face.armed == source, over = isMouseOver();
-    g.fillAll (lit ? theme::bone : over ? theme::oxblood : theme::ink);
-    g.setColour (theme::redText);
-    g.drawRect (getLocalBounds(), 2);
-    g.setColour (lit ? theme::ink : theme::redText);
-    g.setFont (theme::heading (16.0f));
-    g.drawText (text, getLocalBounds(), juce::Justification::centred, false);
+    const auto words = theme::drawKey (g, lit ? theme::Key::action : theme::Key::name, getLocalBounds().toFloat(), lit, over);
+    g.setColour (words);
+    g.setFont (theme::heading (15.5f));
+    auto area = getLocalBounds().toFloat();
+    const auto wide = text.isEmpty() ? 0.0f : juce::GlyphArrangement::getStringWidth (theme::heading (15.5f), text) + 7.0f;
+    area = area.withSizeKeepingCentre (juce::jmin (area.getWidth() - 6.0f, wide + 12.0f), area.getHeight());
+    theme::drawIcon (g, "drag", area.removeFromLeft (12.0f), words);
+    g.drawText (text, area.withTrimmedLeft (7.0f), juce::Justification::centredLeft, false);
 }
 
 void LinkButton::mouseDown (const juce::MouseEvent&)

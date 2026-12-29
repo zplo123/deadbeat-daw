@@ -9,8 +9,8 @@ namespace deadbeat
 
 enum class EffectType { eq, compressor, saturator, delay, reverb, limiter,
                         threeBand, tilt, filter, exciter, multiband, gate, transient, distortion, bitcrusher, tape, clipper, convolver,
-                        pingPong, shimmer, chorus, flanger, phaser, tremolo, autoPan, pitchShift, ringMod, stutter, vinyl, vocoder, autoTune, shaper };
-inline constexpr int numEffectTypes = 32, maxEffectParams = 12;
+                        pingPong, shimmer, chorus, flanger, phaser, tremolo, autoPan, pitchShift, ringMod, stutter, vinyl, vocoder, autoTune, shaper, altarBoy, ott, dynamicEq, tonal, loudness, comb };
+inline constexpr int numEffectTypes = 38, maxEffectParams = 84;
 
 using EffectValues = std::array<float, maxEffectParams>;
 
@@ -30,8 +30,11 @@ struct EffectGroup
 {
     const char* name;
     std::vector<EffectType> types;
-    static const std::array<EffectGroup, 6>& all();
+    static const std::vector<EffectGroup>& all();
 };
+
+struct SoundScope;
+struct LoudnessScope;
 
 // One effect on a track, as the project stores it.
 struct EffectSettings
@@ -43,6 +46,7 @@ struct EffectSettings
     bool on = true;
     EffectValues values {};
     ShaperRack rack;      // only for the shaper
+    juce::String text;    // only for the tonal balance: the name of its target
     std::uint32_t id;     // unique while Deadbeat is running, and not saved
 
     static std::uint32_t newId();
@@ -71,6 +75,7 @@ class Effect
 public:
     // A live one is for hearing yourself: where an effect has a quicker way of working, it uses that
     static std::shared_ptr<Effect> create (EffectType, double sampleRate, bool live = false);
+    static std::shared_ptr<Effect> create (const EffectSettings&, double sampleRate, bool live = false);     // for the few that are made differently by how they're set
     virtual ~Effect() = default;
 
     void prepare (double sampleRate);
@@ -80,6 +85,9 @@ public:
     virtual void makeRoom (const ShaperSettings&) {}
     virtual void hitKick (int /*samplesFromNow*/) {}
     virtual const ShaperScope* getScope() const    { return nullptr; }
+    virtual const SoundScope* getSound() const     { return nullptr; }
+    virtual const LoudnessScope* getLoudness() const    { return nullptr; }
+    virtual bool fits (const EffectValues&) const  { return true; }         // or whether a new one has to be made for these
 
     void reset()              { clear(); dryDelay.forget(); quietFor = 1.0e9; }     // forgets any echo or tail, on the audio thread
 
@@ -88,6 +96,7 @@ public:
 
     const EffectType type;
     int songKey = 0xfff;                           // the notes of the song's key, with C as the first bit. Set by the audio thread.
+    float playedNote = -1.0f;                      // the last one played, on a synth's own track. Otherwise -1.
     const ShaperSettings* shaper = nullptr;        // likewise, and only good until process() is done
     PeakMeter reduction;                           // dB of gain a dynamics effect is taking away
 

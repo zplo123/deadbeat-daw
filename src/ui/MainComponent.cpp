@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "engine/DrumPatterns.h"
 #include "engine/TableStore.h"
 
 namespace deadbeat
@@ -8,11 +9,12 @@ namespace
 {
     using Kind = Pattern::Kind;
     const juce::String typedLetters { "AWSEDFTGYHUJKOL" };       // laid out like a piano, as in most music programs
-    constexpr auto deviceKey = "audioDevice", openingKey = "openingAudioDevice", libraryKey = "sampleFolder", patchesKey = "patchFolder", tablesKey = "wavetableFolder", windowKey = "place", edgesKey = "clipEdges";
+    constexpr auto deviceKey = "audioDevice", openingKey = "openingAudioDevice", libraryKey = "sampleFolder", patchesKey = "patchFolder", chainsKey = "mixerPresetFolder", tablesKey = "wavetableFolder", windowKey = "place", edgesKey = "clipEdges", lookKey = "look", gothicKey = "gothicFont";
 
     // By window: its name, and how small it can be
     struct About { const char* name; juce::Point<int> least; };
-    const std::array<About, MainComponent::numPops> about { { { "Playlist", { 780, 240 } }, { "Editor", { 1000, 360 } }, { "Mixer", { 1000, 446 } } } };
+    const std::array<About, MainComponent::numPops> about { { { "Playlist", { 780, 240 } }, { "Editor", { 1000, 360 } }, { "Mixer", { 1000, 446 } }, { "Shaper Cox", { 980, 434 } },
+                                                                 { "Dynamic EQ", { 940, 400 } }, { "Tonal Balance", { 620, 320 } }, { "Loudness Meter", { 760, 360 } } } };
 
     // Everything on the playlist and in the list of sounds that can look different, so turning a knob doesn't draw the whole song again
     bool looksSame (const Project& a, const Project& b)
@@ -30,18 +32,53 @@ namespace
         return (end <= first ? "Bar " + juce::String (first) : "Bars " + juce::String (first) + "-" + juce::String (end)) + (c.muted ? " (muted)" : "");
     }
 
+    // The mixer's starts afresh, since it needs more room than it used to
+    juce::String getPlaceKey (int pop)                     { return pop == (int) MainComponent::Pop::mixer ? juce::String ("mixerPlace") : windowKey + juce::String (pop); }
+
     juce::String getBarsText (int bars)                    { return juce::String (bars) + (bars == 1 ? " bar" : " bars"); }
 }
 
 MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : settings (s), document (s),
-    shelf (s.getValue (patchesKey).isNotEmpty() ? juce::File (s.getValue (patchesKey)) : PatchShelf::getUsualFolder())
+    shelf (s.getValue (patchesKey).isNotEmpty() ? juce::File (s.getValue (patchesKey)) : PatchShelf::getUsualFolder()),
+    chains (s.getValue (chainsKey).isNotEmpty() ? juce::File (s.getValue (chainsKey)) : ChainShelf::getUsualFolder())
 {
     if (const auto tables = s.getValue (tablesKey); tables.isNotEmpty())
         TableStore::get().setFolder (tables);
     synthView.refreshTables();
 
-    for (auto* child : std::initializer_list<juce::Component*> { &header, &nav, &help, &desk })
+    // Gothic became the font, once, for looks saved before that too
+    if (! settings.getBoolValue (gothicKey))
+    {
+        const auto change = [this] (const juce::String& key)
+        {
+            if (const auto saved = settings.getValue (key); saved.isNotEmpty())
+            {
+                auto look = theme::Look::fromString (saved);
+                look.font = theme::Look::gothic;
+                settings.setValue (key, look.toString());
+            }
+        };
+        change (lookKey);
+        for (const auto* style : theme::Look::styles)
+            change (lookKey + juce::String (style));
+        settings.setValue (gothicKey, true);
+    }
+    theme::apply (theme::Look::fromString (settings.getValue (lookKey)));
+    lookPanel.refresh();
+    for (auto* child : std::initializer_list<juce::Component*> { &header, &nav, &desk })
         addAndMakeVisible (child);
+    addChildComponent (lookPanel);
+    lookPanel.setAlwaysOnTop (true);
+    lookPanel.onChange = [this] (const theme::Look& look) { setLook (look); };
+    lookPanel.getLast = [this] (int style)
+    {
+        const auto last = settings.getValue (lookKey + juce::String (theme::Look::styles[(size_t) style]));
+        return last.isEmpty() ? theme::Look::usual (style) : theme::Look::fromString (last);
+    };
+    lookPanel.onClose = [this] { showSettings (false); };
+    nav.onSettings = [this] { showSettings (! lookPanel.isVisible()); };
+    nav.onTip = [this] { onWebPage (juce::URL ("https://streamelements.com/spaghettisauce123_/tip")); };
+    startAssistant();
     desk.addMouseListener (this, true);
 
     // Along the top
@@ -54,6 +91,7 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
     header.onStop = [this] { endTake(); engine.transport.stop(); engine.silence(); songStart = clipStart = 0.0; };
     header.onMode = [this] (bool song) { setSongMode (song); };
     header.onAudioSettings = [this] { showAudioSettings(); };
+    header.onKey = [this] { showKeyMenu(); };
     header.onTempo = [this] (double bpm)
     {
         editProject ([bpm] (Project& p) { p.bpm = juce::jlimit (Project::minBpm, Project::maxBpm, std::round (bpm * 100.0) / 100.0); });
@@ -63,17 +101,26 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
     synthView.onShowTables = [] { TableStore::get().getFolder().revealToUser(); };
 
     // The windows
-    const std::array<juce::Component*, numPops> contents { &playlist, &editor, &mixer };
+    const std::array<juce::Component*, numPops> contents { &playlist, &editor, &mixer, &mixer.shaper, &mixer.eq, &mixer.tonalBalance, &mixer.loudness };
     for (size_t i = 0; i < pops.size(); ++i)
     {
         pops[i] = std::make_unique<PopWindow> (about[i].name, *contents[i], about[i].least);
         desk.addChildComponent (*pops[i]);
         pops[i]->onClose = [this, i] { close ((Pop) i); };
-        pops[i]->onMoved = [this, i] { settings.setValue (windowKey + juce::String ((int) i), pops[i]->getState()); };
+        pops[i]->onMoved = [this, i] { settings.setValue (getPlaceKey ((int) i), pops[i]->getState()); };
     }
 
-    setUpButton (desk, notesTab, "What it plays (F7)", [this] { openSide (false); });
-    setUpButton (desk, soundTab, "How it sounds: a synth's knobs, or the sound of each drum (F8)", [this] { openSide (true); });
+    const auto turn = [this] (bool wantsSound)
+    {
+        if (const auto* t = getTrack(); t == nullptr || t->kind != Kind::audio)
+            return openSide (wantsSound);
+        sound = wantsSound;                                 // a recording, or the mic
+        showEditor();
+    };
+    theme::setKind ({ &notesTab, &soundTab, &eachDrum }, theme::Key::toggle);
+    theme::setKind ({ &clipButton, &lengthButton }, theme::Key::screen);
+    setUpButton (desk, notesTab, "What it plays (F7)", [turn] { turn (false); });
+    setUpButton (desk, soundTab, "How it sounds: a synth's knobs, or the sound of each drum (F8)", [turn] { turn (true); });
     setUpButton (desk, clipBefore, "This sound's clip before this one", [this] { stepClip (-1); });
     setUpButton (desk, clipButton, "The clip you're working on, by where it is in the song. Click for its others, or to name, copy, mute or delete it", [this] { showClipMenu(); });
     setUpButton (desk, clipAfter, "This sound's clip after this one", [this] { stepClip (1); });
@@ -86,13 +133,9 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
     clipAfter.setTitle ("Next clip");
     clipNew.setTitle ("New clip");
     lengthButton.setTitle ("Pattern length");
-    for (auto* b : { &notesTab, &soundTab })
-    {
-        b->setColour (juce::TextButton::buttonOnColourId, theme::bone);
-        b->setColour (juce::TextButton::textColourOnId, theme::ink);
-    }
     editor.onChoose = [this] (std::uint32_t track) { choose (track); };
     editor.onMenu = [this] (std::uint32_t track, juce::Component& near) { showTrackMenu (track, near); };
+    editor.onRename = [this] (std::uint32_t track, juce::Component& near) { renameTrack (track, near); };
     editor.onAdd = [this] { showAddMenu (editor.addButton); };
     editor.onStart = [this] { startClip(); };
     setUpButton (mixerTools, eachDrum, "Give each drum its own strip, with its own volume and effects", [this]
@@ -116,20 +159,33 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
     playlist.onOpenTrack = [this] (std::uint32_t track)
     {
         choose (track);
-        openFromPlaylist (getTrack()->kind == Kind::notes);      // a drum machine shows its beat and its drums together
+        openFromPlaylist (getTrack()->kind != Kind::drums);      // a drum machine shows its beat and its drums together
     };
     playlist.onTrackMenu = [this] (std::uint32_t track, juce::Component& near) { showTrackMenu (track, near); };
+    playlist.onRenameTrack = [this] (std::uint32_t track, juce::Component& near) { renameTrack (track, near); };
+    mixer.onRename = [this] (int channel, juce::Component& near)
+    {
+        for (const auto& t : document.project.song.tracks)
+            if (tracks::getChannel (t) == channel)
+                return renameTrack (t.id, near);
+    };
+    mixer.onPresets = [this] (int channel, juce::Component& near) { showChainMenu (channel, near); };
+    mixer.onSavePreset = [this] (int channel, juce::Component& near) { saveChain (channel, near); };
     playlist.onAddTrack = [this] (juce::Component& near) { showAddMenu (near); };
     playlist.onSeek = [this] (double step) { seekSong (step / 4.0); };
 
     drums.onChooseSound = [this] (int pad)
     {
+        // The same drum again puts its sounds away
+        if (isEditing (Kind::drums, true) && drumShown == pad)
+            return browser.onClose();
         browseFor (pad);
         browser.editor.onAudition();
     };
     drums.onHit = [this] (int pad, int step, int times) { editPattern ([=] (Pattern& p) { p.setHit (pad, step, times); }); };
     drums.onGrid = [this] (int pad, int steps) { editPattern ([=] (Pattern& p) { p.rows[(size_t) pad].setSteps (steps); }); };
     drums.clearButton.onClick = [this] { editPattern ([] (Pattern& p) { for (auto& row : p.rows) row.hits.clear(); }); };
+    drums.onSwing = [this] (int percent) { editSong ([=, id = chosen] (Song& s) { if (auto* t = s.findTrack (id)) t->swing = percent; }); };
     drums.onCopyBar = [this] (int from, int to)
     {
         editPattern ([=] (Pattern& p)
@@ -140,14 +196,23 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
         });
     };
     drums.kitButton.onClick = [this] { showKitMenu(); };
+    drums.beatsButton.onClick = [this] { showBeatsMenu(); };
+    drums.onStepBeat = [this] (int by)
+    {
+        // From the one it plays, or the last one if that has been changed since
+        const auto count = (int) DrumChoice::all().size();
+        useBeat (lastBeat < 0 ? (by > 0 ? 0 : count - 1) : (lastBeat + by + count) % count);
+    };
+    drums.onRandomize = [this] { editPattern ([this] (Pattern& p) { randomize (p, random); }); };
 
+    browser.onClose = [this] { sound = false; showEditor(); };
     browser.onChooseFolder = [this] { chooseLibraryFolder(); };
     browser.onAudition = [this] (const juce::String& path) { auditionSample (path); };
     browser.onUse = [this] (const juce::String& path) { useSample (path); };
     browser.editor.onAudition = [this]
     {
         if (const auto* c = getLast (Kind::drums))
-            engine.audition (samples[(size_t) c->slot][(size_t) drumShown], document.project.kits[(size_t) c->slot][(size_t) drumShown]);
+            auditionHit (samples[(size_t) c->slot][(size_t) drumShown], document.project.kits[(size_t) c->slot][(size_t) drumShown]);
     };
     browser.editor.onEdit = [this] (std::function<void (PadSettings&)> change)
     {
@@ -186,6 +251,7 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
         engine.holdKey (synthShown, pitch, volume);
         takeKey (pitch, volume, beat);
     };
+    synthView.getSound = [this] (std::uint32_t effect) { return engine.getSound (effect); };
     synthView.onKeysUp = [this]
     {
         engine.releaseKeys();
@@ -198,6 +264,12 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
         shelf.refresh();
         const auto count = (int) shelf.getPatches().size(), now = shelf.find (document.project.synths[(size_t) synthShown].name);
         loadPatch (now < 0 ? 0 : (now + by + count) % count);
+    };
+    mixer.onWindow = [this] (int window, bool show)
+    {
+        const auto pop = (Pop) ((int) Pop::effects + window);
+        at (pop).setHeading (mixer.getTitle (window));
+        show ? open (pop) : close (pop);
     };
     mixer.onRemoveSend = [this] (int channel) { editProject ([channel] (Project& p) { p.removeSend (channel); }); };
     mixer.onEdit = [this] (std::function<void (MixerSettings&)> change) { editProject ([&] (Project& p) { change (p.mixer); }); };
@@ -276,6 +348,10 @@ void MainComponent::startAudio()
     const auto lastOpenFailed = settings.getBoolValue (openingKey);
     const auto saved = lastOpenFailed ? nullptr : settings.getXmlValue (deviceKey);
 
+    // There used to be a second fast kind, which kept the mic from other programs
+    if (saved != nullptr && saved->getStringAttribute ("deviceType").startsWith (FastAudioType::name))
+        saved->setAttribute ("deviceType", FastAudioType::name);
+
     settings.setValue (openingKey, true);
     settings.saveIfNeeded();
     const auto error = devices.initialise (2, 2, saved.get(), true);
@@ -300,17 +376,25 @@ void MainComponent::applyProject()
     engine.transport.setTempo (p.bpm);
     engine.metronomeOn = p.metronome || takingKeys;
     header.setTempo (p.bpm);
+    header.setKey (p.song.getKeyName());
     nav.setMetronome (p.metronome);
 
-    if (first || p.mixer != shown->mixer)
-        engine.setMixer (p.mixer);
-    if (first || p.mixer != shown->mixer || p.song.tracks != shown->song.tracks)
+    const auto sameEffects = [] (const SynthPatch& a, const SynthPatch& b) { return a.effects == b.effects && a.effectsOn == b.effectsOn; };
+    if (first || p.mixer != shown->mixer || ! std::equal (p.synths.begin(), p.synths.end(), shown->synths.begin(), shown->synths.end(), sameEffects))
+        engine.setMixer (p.getPlayedMixer());
+    if (first || p.mixer != shown->mixer || p.bpm != shown->bpm || p.song.tracks != shown->song.tracks || p.song.getKeyName() != shown->song.getKeyName())
     {
         std::vector<juce::String> names;
         for (int t = 0; t < tracks::count; ++t)
             names.push_back (p.getTrackName (t));
         newSend.setEnabled (std::find (p.mixer.sends.begin(), p.mixer.sends.end(), false) != p.mixer.sends.end());
-        mixer.setMixer (p.mixer, getChannelsShown(), std::move (names), pitchName (p.song.keyRoot).dropLastCharacters (1) + (p.song.keyMinor ? " minor" : " major"));
+        auto notes = 0;
+        for (int note = 0; note < 12; ++note)
+            notes |= p.song.isInKey (note) ? 1 << note : 0;
+        synthView.setSong (p.bpm, notes);
+        mixer.setMixer (p.mixer, getChannelsShown(), std::move (names), p.song.getKeyName(), notes, p.bpm);
+        for (int w = 0; w < MixerView::numWindows; ++w)
+            at ((Pop) ((int) Pop::effects + w)).setHeading (mixer.getTitle (w));
     }
 
     for (int i = 0; i < maxDrums; ++i)
@@ -349,6 +433,8 @@ void MainComponent::open (Pop p)
 void MainComponent::close (Pop p)
 {
     const auto wasOpen = isOpen (p);
+    if (p >= Pop::effects)
+        mixer.leave ((int) p - (int) Pop::effects);
     at (p).setVisible (false);
     at (p).toBack();                              // so it isn't still on top when the next one asks
     if (p == Pop::editor && wasOpen && ! engine.transport.isPlaying())
@@ -377,27 +463,6 @@ void MainComponent::activate (Pop p)
         pops[(size_t) i]->setFront ((Pop) i == p);
     for (int i = 0; i < NavBar::numWindows; ++i)
         nav.setOpen (i, isOpen ((Pop) i));
-    help.setUsual (! isOpen (p) ? "Press Playlist, Editor or Mixer to open a window."
-                   : p == Pop::playlist ? "Click a line to start a clip. Double-click a clip to edit it, drag it to move it, Shift+drag to copy it, right-click to delete it. Click a name on the left for the instrument."
-                   : p == Pop::mixer ? "Click a name, then tick an effect to add it. Drag a fader to change how loud something is. If a sound hangs on, press Stop."
-                   : getEditorTip());
-}
-
-juce::String MainComponent::getEditorTip() const
-{
-    const auto* t = getTrack();
-    if (t == nullptr)
-        return "Press + Add for a drum machine, a synth or an audio track.";
-    switch (t->kind)
-    {
-        case Kind::drums:       return sound ? "Click a drum's name, click a sound on the right to hear it, and double-click it to use it. The controls below the list change how it plays."
-                                             : "Click squares to make a beat, then press Space. Click a drum's name to change its sound. Right-click a square for a fast roll.";
-        case Kind::notes:       return sound ? "Pick a sound with the arrows, then play it with the keys at the bottom or the letters A to L. Right-click a knob to automate it."
-                                             : "Click to add a note, drag to move it, and right-click to delete it. Chords, Bassline and Melody write one for you: press again for another. Space plays it.";
-        case Kind::audio:       return "Pick your mic, check the meter moves, then press Record. Double-click a recording on the playlist to change its volume here.";
-        case Kind::automation:  break;
-    }
-    return "Click to add a point, drag to move it, and right-click to delete it. The knob follows this curve wherever its clip is in the song.";
 }
 
 juce::Rectangle<int> MainComponent::getUsualPlace (Pop p) const
@@ -405,11 +470,19 @@ juce::Rectangle<int> MainComponent::getUsualPlace (Pop p) const
     const auto room = desk.getLocalBounds();
     const auto width = room.getWidth(), height = room.getHeight();
     const auto low = [&] (int w, int h) { return room.withSizeKeepingCentre (juce::jmin (w, width - 16), juce::jmin (h, height - 16)).withBottomY (height - 8); };
+    switch ((int) p - (int) Pop::effects)
+    {
+        case MixerView::shaperWindow:    return low (1100, 480).withY (8);                // high up, so the faders are still in reach
+        case MixerView::eqWindow:        return low (1080, 480).withY (8);
+        case MixerView::tonalWindow:     return low (720, 420).withY (8);
+        case MixerView::loudnessWindow:  return low (900, 420).withY (8);
+    }
     switch (p)
     {
-        case Pop::playlist:  break;
+        case Pop::playlist:
+        case Pop::effects:   break;
         case Pop::editor:    return low (1400, juce::jmax (540, height * 72 / 100));      // the top of the song stays in sight
-        case Pop::mixer:     return low (1320, 520);
+        case Pop::mixer:     return low (1520, 600);
     }
     return room.reduced (60, 30);
 }
@@ -637,7 +710,7 @@ void MainComponent::showEditor()
     std::vector<EditorView::Sound> list;
     for (const auto& t : p.song.tracks)
     {
-        constexpr std::array<const char*, 4> kinds { "Drum machine", "", "Audio", "Automation" };
+        constexpr std::array<const char*, 4> kinds { "", "", "", "" };
         const auto channel = tracks::getChannel (t);
         const auto plays = ! t.off && (channel < 0 || ! p.mixer.tracks[(size_t) channel].mute) && std::any_of (p.song.clips.begin(), p.song.clips.end(), [&] (const Clip& c)
         {
@@ -646,28 +719,28 @@ void MainComponent::showEditor()
             const auto* what = p.song.find (c.pattern);
             return what != nullptr && (what->kind == Kind::audio || what->kind == Kind::automation || ! what->isEmpty());
         });
-        list.push_back ({ t.id, t.name, t.kind == Kind::notes ? p.synths[(size_t) t.slot].name : juce::String (kinds[(size_t) t.kind]), getTrackColour (channel), plays, track == &t });
+        list.push_back ({ t.id, t.name, t.kind == Kind::notes ? p.synths[(size_t) t.slot].name : juce::String (kinds[(size_t) t.kind]), plays, track == &t });
     }
     editor.setSounds (list);
-    if (front == Pop::editor)
-        help.setUsual (getEditorTip());
 
     auto& window = at (Pop::editor);
     if (track == nullptr)
     {
-        window.setHeading ("Editor", theme::red);
+        window.setHeading ("Editor");
         window.setExtra (editorTitle, editorTitle.set ({}));
-        return editor.showNothing ("There are no sounds yet", {});
+        return editor.showNothing ("No sounds yet", {});
     }
-    window.setHeading (track->name, getTrackColour (tracks::getChannel (*track)));
+    window.setHeading (track->name);
 
     // What goes along the top depends on what's below
     TitleRow::Parts top;
-    const auto isDrums = track->kind == Kind::drums, isNotes = track->kind == Kind::notes, showsClip = clip != nullptr && ! (isNotes && sound);
-    if (isDrums || isNotes)
+    const auto isDrums = track->kind == Kind::drums, isNotes = track->kind == Kind::notes, isAudio = track->kind == Kind::audio;
+    const auto showsClip = clip != nullptr && ! ((isNotes || isAudio) && sound);
+    if (isDrums || isNotes || (isAudio && clip != nullptr))
     {
         top = { { &notesTab, 70 }, { &soundTab, 70 } };
-        notesTab.setButtonText (isDrums ? "Beat" : "Notes");
+        notesTab.setButtonText (isDrums ? "Beat" : isAudio ? "Clip" : "Notes");
+        soundTab.setButtonText (isAudio ? "Mic" : "Sound");
         notesTab.setToggleState (! sound, juce::dontSendNotification);
         soundTab.setToggleState (sound, juce::dontSendNotification);
     }
@@ -682,7 +755,7 @@ void MainComponent::showEditor()
             top.push_back ({ &clipNew, 30 });
     }
     if (showsClip && isDrums)
-        top.insert (top.end(), { { &drums.kitButton, 60 }, { &drums.clearButton, 66 } });
+        top.insert (top.end(), { { &drums.kitButton, 48 }, { &drums.clearButton, 62 } });
     if (showsClip && (isNotes || isDrums) && pattern != nullptr)
     {
         lengthButton.setButtonText (getBarsText (pattern->bars));
@@ -693,12 +766,13 @@ void MainComponent::showEditor()
     window.setExtra (editorTitle, editorTitle.set (top));
 
     constexpr int listed = 520;                           // the room the list of sounds needs
-    const auto least = isDrums ? juce::Point<int> (sound ? 640 + listed : 640, sound ? 400 : 250) : isNotes ? (sound ? juce::Point<int> (1240, 482) : juce::Point<int> (1080, 380)) : juce::Point<int> (980, 380);
+    const auto least = isDrums ? juce::Point<int> (sound ? 640 + listed : 640, sound ? 620 : 330) : isNotes ? (sound ? juce::Point<int> (1240, 482) : juce::Point<int> (1080, 380)) : juce::Point<int> (980, 460);
     window.setLeast ({ least.x + EditorView::listWidth + 2 * PopWindow::border, least.y + PopWindow::titleHeight + 2 * PopWindow::border });
 
     if (track->kind == Kind::audio)
     {
         editor.show (&audio);
+        audio.showMic (sound || clip == nullptr);          // with nothing on it yet, there's only the mic to see
         audio.setState (getRecordState());
         AudioEditor::Channels channels;                    // every other track it could go through
         for (const auto& t : p.song.tracks)
@@ -718,7 +792,11 @@ void MainComponent::showEditor()
     else if (isDrums)
     {
         editor.show (&drums, sound ? &browser : nullptr, listed);
-        drums.setPattern (*pattern);
+        drums.setPattern (*pattern, track->swing);
+        const auto beat = DrumChoice::find (*pattern);
+        drums.setBeatName (beat < 0 ? juce::String() : DrumChoice::all()[(size_t) beat].getName());
+        if (beat >= 0)
+            lastBeat = beat;
     }
     else if (isNotes)
     {
@@ -758,8 +836,32 @@ void MainComponent::editSong (std::function<void (Song&)> edit)
 
 void MainComponent::editSynth (std::function<void (SynthPatch&)> edit)
 {
-    if (synthShown >= 0)
-        editProject ([&] (Project& p) { edit (p.synths[(size_t) synthShown]); });
+    if (synthShown < 0)
+        return;
+
+    auto& patch = document.project.synths[(size_t) synthShown];
+    auto next = patch;
+    edit (next);
+    if (next == patch)
+        return;
+    if (! isEditing (Kind::notes, true) || ! shown || next.name != patch.name || next.macros != patch.macros)
+        return editProject ([&] (Project& p) { p.synths[(size_t) synthShown] = std::move (next); });      // other screens show those names
+
+    // A knob being turned does this over and over, so nothing else is copied, compared or drawn again
+    const auto held = juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown();
+    const auto click = juce::Desktop::getInstance().getMouseButtonClickCounter();
+    if (! (joinEdit || (held && click == lastEditClick)) || ! history.canUndo())
+        history.record (document.project, false);
+    lastEditClick = held ? click : -1;
+
+    shown->synths[(size_t) synthShown] = next;
+    const auto newEffects = patch.effects != next.effects || patch.effectsOn != next.effectsOn;
+    patch = std::move (next);
+    if (newEffects)
+        engine.setMixer (document.project.getPlayedMixer());
+    engine.setSynth (synthShown, patch);
+    synthView.setSynth (patch, synthShown);
+    document.changed();
 }
 
 void MainComponent::undo (bool redo)
@@ -821,7 +923,7 @@ void MainComponent::showAddMenu (juce::Component& near)
     addPatches (synths, -1, [this] (int index) { if (index < (int) shelf.getPatches().size()) addTrack (Kind::notes, shelf.getPatches()[(size_t) index]); });
     menu.addItem ("Drum machine", song.getFreeSlot (Kind::drums) >= 0, false, [this] { addTrack (Kind::drums); });
     menu.addSubMenu ("Synth", synths, song.getFreeSlot (Kind::notes) >= 0);
-    menu.addItem ("Audio track, for a mic or sound files", song.getFreeSlot (Kind::audio) >= 0, false, [this] { addTrack (Kind::audio); });
+    menu.addItem ("Audio track", song.getFreeSlot (Kind::audio) >= 0, false, [this] { addTrack (Kind::audio); });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (near));
 }
 
@@ -829,6 +931,44 @@ void MainComponent::askForName (juce::Component& near, const juce::String& now, 
 {
     const auto area = getLocalArea (&near, near.getLocalBounds());
     askForText (*this, area.withSizeKeepingCentre (240, 32).constrainedWithin (getLocalBounds().reduced (16)), now, std::move (done));
+}
+
+void MainComponent::renameTrack (std::uint32_t id, juce::Component& near)
+{
+    if (const auto* t = document.project.song.findTrack (id))
+        askForName (near, t->name, [this, id] (const juce::String& name) { editSong ([&] (Song& s) { if (auto* named = s.findTrack (id)) named->name = name; }); });
+}
+
+void MainComponent::showChainMenu (int channel, juce::Component& near)
+{
+    juce::PopupMenu menu;
+    const auto names = chains.getNames();
+    if (names.isEmpty())
+        menu.addItem ("None saved yet", false, false, {});
+    for (const auto& name : names)
+        menu.addItem (name, [this, channel, name]
+        {
+            const auto effects = chains.load (name);
+            if (! effects)
+                return juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Mixer preset", "Couldn't read " + name);
+            editProject ([&] (Project& p) { p.mixer.tracks[(size_t) channel].effects = *effects; });
+            mixer.showTrack (channel);
+        });
+    if (! names.isEmpty())
+    {
+        menu.addSeparator();
+        menu.addItem ("Show in Explorer", [this] { chains.show(); });
+    }
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (near));
+}
+
+void MainComponent::saveChain (int channel, juce::Component& near)
+{
+    askForName (near, document.project.getTrackName (channel), [this, channel] (juce::String name)
+    {
+        if (const auto result = chains.save (name, document.project.mixer.tracks[(size_t) channel].effects); result.failed())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Mixer preset", result.getErrorMessage());
+    });
 }
 
 void MainComponent::showTrackMenu (std::uint32_t id, juce::Component& near)
@@ -841,17 +981,19 @@ void MainComponent::showTrackMenu (std::uint32_t id, juce::Component& near)
     const auto row = track - song.tracks.data();
     juce::PopupMenu menu;
     menu.addSectionHeader (track->name);
-    menu.addItem ("Rename", [this, id, button = SafePointer<juce::Component> (&near)]
+    menu.addItem ("Rename", [this, id, button = SafePointer<juce::Component> (&near)] { if (button != nullptr) renameTrack (id, *button); });
+    if (track->kind != Kind::automation)
     {
-        if (const auto* t = document.project.song.findTrack (id); t != nullptr && button != nullptr)
-            askForName (*button, t->name, [this, id] (const juce::String& name) { editSong ([&] (Song& s) { if (auto* named = s.findTrack (id)) named->name = name; }); });
-    });
+        const auto room = song.getFreeSlot (track->kind) >= 0;
+        menu.addItem ("Duplicate", room, false, [this, id] { duplicateTrack (id, true); });
+        menu.addItem ("Duplicate without its clips", room, false, [this, id] { duplicateTrack (id, false); });
+    }
     menu.addItem ("Move up", row > 0, false, [this, id] { editSong ([id] (Song& s) { s.moveTrack (id, -1); }); });
     menu.addItem ("Move down", row + 1 < (std::ptrdiff_t) song.tracks.size(), false, [this, id] { editSong ([id] (Song& s) { s.moveTrack (id, 1); }); });
     if (track->kind != Kind::automation)
         menu.addItem ("Show in the mixer", [this, channel = tracks::getChannel (*track)] { open (Pop::mixer); mixer.showTrack (channel); });
     if (track->kind != Kind::automation)
-        menu.addItem ("Consolidate this track into one recording", std::any_of (song.clips.begin(), song.clips.end(), [=] (const Clip& c) { return c.track == id && ! c.muted; }), false, [this, id]
+        menu.addItem ("Consolidate", std::any_of (song.clips.begin(), song.clips.end(), [=] (const Clip& c) { return c.track == id && ! c.muted; }), false, [this, id]
         {
             std::set<std::uint32_t> all;
             for (const auto& c : document.project.song.clips)
@@ -862,6 +1004,19 @@ void MainComponent::showTrackMenu (std::uint32_t id, juce::Component& near)
     menu.addSeparator();
     menu.addItem ("Remove " + track->name, [this, id] { endTake(); editProject ([id] (Project& p) { p.removeTrack (id); }); loadPads(); });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (near));
+}
+
+// The copy is chosen, so R records onto it and its sound is what the editor shows
+void MainComponent::duplicateTrack (std::uint32_t id, bool withClips)
+{
+    endTake();
+    std::uint32_t made = 0;
+    editProject ([&] (Project& p) { if (const auto* copy = p.duplicateTrack (id, withClips)) made = copy->id; });
+    if (made == 0)
+        return;
+    loadPads();
+    choose (made);
+    playlist.reveal (made);
 }
 
 void MainComponent::showClipMenu()
@@ -883,19 +1038,19 @@ void MainComponent::showClipMenu()
     }
     menu.addSeparator();
     const auto id = now->id;
-    menu.addItem ("Name this clip", [this, id = now->pattern]
+    menu.addItem ("Rename", [this, id = now->pattern]
     {
         if (const auto* p = document.project.song.find (id))
             askForName (clipButton, p->name, [this, id] (const juce::String& name) { editSong ([&] (Song& s) { if (auto* named = s.find (id)) named->name = name; }); });
     });
-    menu.addItem ("Copy it to after this one", [this, id]
+    menu.addItem ("Duplicate", [this, id]
     {
         std::uint32_t made = 0;
         editSong ([&] (Song& s) { if (const auto* c = s.duplicateClip (id)) made = c->id; });
         chooseClip (made);
     });
     menu.addItem (now->muted ? "Unmute it" : "Mute it", [this, id] { editSong ([id] (Song& s) { if (auto* c = s.findClip (id)) c->muted = ! c->muted; }); });
-    menu.addItem ("Delete it", [this, id] { editSong ([id] (Song& s) { std::erase_if (s.clips, [id] (const Clip& c) { return c.id == id; }); }); });
+    menu.addItem ("Delete", [this, id] { editSong ([id] (Song& s) { std::erase_if (s.clips, [id] (const Clip& c) { return c.id == id; }); }); });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (clipButton));
 }
 
@@ -950,7 +1105,7 @@ void MainComponent::loadPatch (int index)
     if (index >= (int) shelf.getPatches().size())
         return;
     const auto patch = shelf.getPatches()[(size_t) index];
-    editSynth ([&] (SynthPatch& p) { p = patch; p.label.clear(); });
+    editSynth ([&] (SynthPatch& p) { p = patch; p.label.clear(); p.renewEffects(); });
 }
 
 void MainComponent::savePatch (const juce::String& name)
@@ -1018,7 +1173,6 @@ void MainComponent::releaseTyped()
 void MainComponent::timerCallback()
 {
     releaseTyped();
-    help.update (*this);
     nav.setHistory (history.canUndo(), history.canRedo());
     const auto running = engine.transport.isPlaying();
     const auto beat = getSongBeat(), step = beat * 4.0;
@@ -1046,8 +1200,8 @@ void MainComponent::timerCallback()
         roll.setPlayhead (stepIn, running);
     if (isEditing (Kind::automation, sound))
         curve.setPlayhead (stepIn);
-    synthFrame = ! synthFrame;                    // it has the most to draw, and looks as smooth at half the rate
-    if (isEditing (Kind::notes, true) && synthFrame)
+    synthFrame = ! synthFrame;                    // it has the most to draw, so it's at half the rate unless it's being used
+    if (isEditing (Kind::notes, true) && (synthFrame || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()))
         synthView.update (engine.getSynthScope (synthShown));
     engine.collectGarbage();
     const auto heard = juce::jmax (engine.inputMeters[0].take(), engine.inputMeters[1].take());
@@ -1151,7 +1305,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     constexpr auto ctrl = ModifierKeys::commandModifier, shift = ModifierKeys::shiftModifier;
 
     // Delete and the like are for the window that was used last
-    if (front == Pop::mixer && mixer.handleKey (key))                               return true;
+    if (front == Pop::effects && mixer.shaper.handleKey (key))                               return true;
     if (front == Pop::playlist && playlist.handleKey (key))                         return true;
     if (front == Pop::editor && isEditing (Kind::notes, false) && patternShown != 0 && roll.handleKey (key))    return true;
     if (front == Pop::editor && isEditing (Kind::notes, true) && synthView.handleKey (key))                     return true;
@@ -1172,6 +1326,9 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     else if (key == KeyPress (KeyPress::F7Key))           openSide (false);
     else if (key == KeyPress (KeyPress::F8Key))           openSide (true);
     else if (key == KeyPress (KeyPress::F9Key))           toggle (Pop::mixer);
+    else if (key == KeyPress (KeyPress::spaceKey, ctrl, 0))    nav.ask.focus();
+    else if (key == KeyPress (KeyPress::escapeKey) && reply.isVisible())        reply.hide();
+    else if (key == KeyPress (KeyPress::escapeKey) && lookPanel.isVisible())    showSettings (false);
     else if (key == KeyPress (KeyPress::escapeKey) && front != Pop::playlist && isOpen (front))    close (front);
     else return false;
 
@@ -1233,10 +1390,81 @@ void MainComponent::publishKit (int machine)
     const auto m = (size_t) machine;
     auto made = std::make_shared<Kit>();
     for (size_t i = 0; i < numPads; ++i)
-        made->pads[i] = { document.project.kits[m][i], samples[m][i] };
+    {
+        const auto& pad = document.project.kits[m][i];
+        const auto& raw = samples[m][i];
+        made->pads[i] = { pad, raw };
+        auto& kept = shaped[m][i];
+        if (! pad.isShaped() || raw == nullptr)
+        {
+            kept = {};
+            continue;
+        }
+        if (kept.raw == raw && kept.sound != nullptr)      // the last one made plays until the next is ready
+            made->pads[i] = { pad.getRest(), kept.sound };
+        if (! (kept.raw == raw && kept.of.sameHit (pad)) && ! std::exchange (shaping[m][i], true))
+            workers.addJob ([this, machine, m, i, pad, raw, self = SafePointer<MainComponent> (this)]
+                {
+                    const auto made = shapeHit (*raw, pad.getHit(), [this] { return closing.load(); });
+                    juce::MessageManager::callAsync ([self, machine, m, i, pad, raw, made]
+                    {
+                        if (self == nullptr)
+                            return;
+                        self->shaping[m][i] = false;
+                        if (self->samples[m][i] == raw && made != nullptr)
+                            self->shaped[m][i] = { pad, raw, made };
+                        self->publishKit (machine);        // and on to the next if it's changed since
+                        self->showDrums();
+                    });
+                });
+    }
 
     kits[m] = std::move (made);
     engine.setKit (machine, kits[m]);
+}
+
+SamplePtr MainComponent::findShaped (const PadSettings& pad, const SamplePtr& raw) const
+{
+    for (const auto& machine : shaped)
+        for (const auto& each : machine)
+            if (each.sound != nullptr && each.raw == raw && each.of.sameHit (pad))
+                return each.sound;
+    return nullptr;
+}
+
+void MainComponent::finishShapes()
+{
+    for (int machine = 0; machine < maxDrums; ++machine)
+    {
+        const auto m = (size_t) machine;
+        auto changed = false;
+        for (size_t i = 0; i < numPads; ++i)
+            if (const auto& pad = document.project.kits[m][i]; pad.isShaped() && samples[m][i] != nullptr && ! (shaped[m][i].raw == samples[m][i] && shaped[m][i].of.sameHit (pad)))
+            {
+                shaped[m][i] = { pad, samples[m][i], shapeHit (*samples[m][i], pad.getHit()) };
+                changed = true;
+            }
+        if (changed)
+            publishKit (machine);
+    }
+}
+
+void MainComponent::auditionHit (SamplePtr sample, const PadSettings& pad)
+{
+    const auto turn = ++auditions;
+    if (sample == nullptr || ! pad.isShaped())
+        return engine.audition (sample, pad);
+    if (const auto ready = findShaped (pad, sample))
+        return engine.audition (ready, pad.getRest());
+    workers.addJob ([this, sample, pad, turn, self = SafePointer<MainComponent> (this)]
+    {
+        const auto made = shapeHit (*sample, pad.getHit(), [this] { return closing.load(); });
+        juce::MessageManager::callAsync ([self, made, pad, turn]
+        {
+            if (self != nullptr && made != nullptr && self->auditions == turn)
+                self->engine.audition (made, pad.getRest());
+        });
+    });
 }
 
 void MainComponent::showDrums()
@@ -1260,7 +1488,7 @@ void MainComponent::showDrums()
     if (! choosing)
         return;
     const auto pad = (size_t) drumShown;
-    browser.editor.show (pads[pad], samples[m][pad], sampleNotes[m][pad]);
+    browser.editor.show (pads[pad], samples[m][pad], pads[pad].isShaped() ? shaped[m][pad].sound : nullptr, sampleNotes[m][pad]);
     if (std::exchange (soundBrowsed, pads[pad].path) != pads[pad].path)       // a new kit, an undo or another drum machine
         browser.open (SampleLibrary::typeForPad (drumShown), soundBrowsed);
 }
@@ -1306,7 +1534,7 @@ void MainComponent::auditionSample (const juce::String& path)
         if (const auto* channel = getLast (Kind::drums))
             pad = document.project.kits[(size_t) channel->slot][(size_t) drumShown];
         pad.resetTrim();
-        engine.audition (sample, pad);
+        auditionHit (sample, pad);
         if (sample == nullptr)
             browser.showProblem (error);
     });
@@ -1325,6 +1553,41 @@ void MainComponent::showKitMenu()
                 menu.addItem (library->genres[i].name + " kit", [this, i, machine = channel->slot] { fillKit (machine, (int) i); });
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (drums.kitButton));
+}
+
+void MainComponent::useBeat (int index)
+{
+    const auto* pattern = getPattern();
+    if (pattern == nullptr)
+        return;
+    editSong ([id = pattern->id, &beat = *DrumChoice::all()[(size_t) index].pattern] (Song& s)
+    {
+        if (const auto* p = s.find (id); p != nullptr && p->bars < beat.bars)
+            s.setPatternBars (id, beat.bars);
+        if (auto* p = s.find (id))
+            beat.putInto (*p);
+    });
+}
+
+void MainComponent::showBeatsMenu()
+{
+    const auto* pattern = getPattern();
+    if (pattern == nullptr)
+        return;
+    const auto now = DrumChoice::find (*pattern);
+    auto index = 0;
+    juce::PopupMenu menu;
+    for (const auto& genre : DrumGenre::all())
+    {
+        juce::PopupMenu beats;
+        for (const auto& beat : genre.patterns)
+        {
+            beats.addItem (beat.name, true, index == now, [this, index] { useBeat (index); });
+            ++index;
+        }
+        menu.addSubMenu (genre.name, beats);
+    }
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (drums.beatsButton));
 }
 
 void MainComponent::fillKit (int machine, int genre)
@@ -1426,23 +1689,54 @@ void MainComponent::chooseLibraryFolder()
 }
 
 //==============================================================================
-void MainComponent::paint (juce::Graphics& g)    { g.fillAll (theme::desk); }
+void MainComponent::paint (juce::Graphics& g)
+{
+    g.fillAll (theme::back);
+    if (theme::isMachine())
+        theme::drawPanel (g, header.getBounds().getUnion (nav.getBounds()).expanded (6, 4).toFloat());
+}
+
+void MainComponent::showSettings (bool on)
+{
+    lookPanel.setVisible (on);
+    nav.settingsButton.setToggleState (on, juce::dontSendNotification);
+}
+
+void MainComponent::setLook (const theme::Look& look)
+{
+    if (const auto& old = theme::getLook(); old.style != look.style)      // so its colours are there to come back to
+        settings.setValue (lookKey + juce::String (theme::Look::styles[(size_t) old.style]), old.toString());
+    const auto isRelaid = look.font != theme::getLook().font || look.style != theme::getLook().style;
+    theme::apply (look);
+    settings.setValue (lookKey, look.toString());
+    if (getPeer() == nullptr)
+        sendLookAndFeelChange();                              // windows on the screen have been told already
+    if (! isRelaid)
+        return takeNewLook (*this, false);
+
+    // Other letters take up more or less room
+    newSend.setSize (getButtonWidth (newSend.getButtonText()), newSend.getHeight());
+    eachDrum.setBounds (newSend.getRight() + 6, 0, getButtonWidth (eachDrum.getButtonText()), eachDrum.getHeight());
+    mixerTools.setSize (eachDrum.getRight(), mixerTools.getHeight());
+    at (Pop::mixer).setExtra (mixerTools, mixerTools.getWidth());
+    showEditor();
+    takeNewLook (*this, true);
+}
 
 void MainComponent::resized()
 {
-    auto area = getLocalBounds().reduced (12, 8);
-    header.setBounds (area.removeFromTop (60));
+    auto area = getLocalBounds().reduced (10, 6);
+    header.setBounds (area.removeFromTop (58));
     area.removeFromTop (6);
-    nav.setBounds (area.removeFromTop (30));
+    nav.setBounds (area.removeFromTop (34));
     area.removeFromTop (8);
-    help.setBounds (area.removeFromBottom (20));
-    area.removeFromBottom (4);
     desk.setBounds (area);
+    lookPanel.setBounds (nav.getRight() - SettingsPanel::width, nav.getBottom() + 6, SettingsPanel::width, SettingsPanel::height);
 
     for (int i = 0; i < numPops; ++i)
     {
         pops[(size_t) i]->setPlace (getUsualPlace ((Pop) i), (Pop) i == Pop::playlist);
-        pops[(size_t) i]->restore (settings.getValue (windowKey + juce::String (i)));       // if it's been moved
+        pops[(size_t) i]->restore (settings.getValue (getPlaceKey (i)));       // if it's been moved
     }
 }
 

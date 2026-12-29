@@ -6,7 +6,7 @@ namespace deadbeat
 {
 
 // Writes chords, basslines and melodies from rules of music theory and some luck.
-// Everything stays in the song's key. Basslines and melodies follow the chords that are already there.
+// Everything stays in the song's key and keeps coming back to its home chord. Each part fits what's already playing.
 struct Writer
 {
     enum class Feel { any, dark, sad, hopeful };                          // of the chords
@@ -29,8 +29,11 @@ struct Writer
 
     Writer (const Song& song, juce::Random& r) : root (song.keyRoot), minor (song.keyMinor), random (r) {}
 
-    Chords makeProgression (int steps, Feel);
+    Chords makeProgression (int steps, Feel, const Notes& playing = {});  // starts on the home chord, and suits what plays
     Chords findChords (const Notes& playing, int steps) const;            // the ones that fit best, or none if nothing plays
+    Chords chordsFor (const Notes& playing, int steps, Feel);             // found if it's clear what they are, or else made to suit
+    bool fitsKey (const Notes&) const;                                    // or they're in some other key, and there's no following them
+    Note refit (Note, const Chords& before, const Chords& after) const;   // a written bassline's or melody's, when its chords change
     Notes writeChords (const Chords&, int steps);
     Notes writeBass (const Chords&, int steps, Pace);
     Notes writeMelody (const Chords&, int steps, Pace);
@@ -41,6 +44,10 @@ struct Writer
 private:
     int pitchAt (int index) const;                                        // counting notes of the key up from the bottom
     int indexFrom (int lowest) const;                                     // the first of those at or above a pitch
+    bool isInKey (int pitch) const;
+    bool isClear (const Notes& playing, int steps) const;
+    double rate (const Notes& playing, int start, int length, int degree) const;
+    int settle (int index, int degree, bool onChord, int lowest, int highest) const;
     static int degreeOf (int index)                                       { return ((index % 7) + 7) % 7; }
     int getOdd() const                                                    { return minor ? 1 : 6; }       // the unstable chord every key has
     static const Chord& at (const Chords&, int step);

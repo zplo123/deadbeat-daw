@@ -8,7 +8,6 @@ SampleBrowser::List::List (const juce::String& name) : ListBox (name)
     setModel (this);
     setRowHeight (25);
     setTitle (name);
-    setColour (backgroundColourId, theme::ink);
     getViewport()->setScrollBarThickness (10);
 }
 
@@ -46,16 +45,16 @@ void SampleBrowser::List::paintListBoxItem (int row, juce::Graphics& g, int widt
         return;
 
     if (isSelected)
-        g.fillAll (theme::blood);
+        theme::drawKey (g, theme::Key::action, juce::Rectangle<int> (width, height).toFloat().reduced (3.0f, 1.0f), true, false, false, 4.0f);
 
     const auto& item = rows[(size_t) row];
     auto area = juce::Rectangle<int> (width, height).reduced (10, 0);
     const auto font = theme::typed (13.0f);
-    g.setColour (isSelected ? theme::bone : theme::faded);
+    g.setColour (isSelected ? theme::onAccent : theme::mid);
     g.setFont (font);
     g.drawText (item.right, area.removeFromRight (juce::GlyphArrangement::getStringWidthInt (font, item.right) + 4), juce::Justification::centredRight);
-    g.setColour (theme::bone);
-    g.setFont (theme::heading (17.0f));
+    g.setColour (isSelected ? theme::onAccent : theme::ink);
+    g.setFont (theme::heading (16.0f));
     g.drawText (item.left, area, juce::Justification::centredLeft);
 }
 
@@ -67,14 +66,22 @@ SampleBrowser::SampleBrowser()
         addAndMakeVisible (child);
     setUpButton (*this, folderButton, "Choose the folder your samples are in", [this] { onChooseFolder(); });
     setUpButton (*this, useButton, "Put the chosen sound on this drum", [this] { accept(); });
-    useButton.setColour (juce::TextButton::buttonColourId, theme::blood);
+    theme::setLit (useButton, true);
+    setUpButton (*this, soundsTab, {}, [this] { showSampler (false); });
+    setUpButton (*this, editTab, {}, [this] { showSampler (true); });
+    setUpButton (*this, closeButton, {}, [this] { onClose(); });
+    theme::setKind ({ &soundsTab, &editTab }, theme::Key::toggle);
+    theme::setKind ({ &closeButton }, theme::Key::name);
+    theme::setIcon (closeButton, "close");
+    closeButton.setTitle ("Close drum sounds");
+    soundsTab.setTitle ("Drum sounds list");
+    editTab.setTitle ("Edit drum sound");
+    showSampler (false);
 
     search.setFont (theme::typed (15.0f));
-    search.setColour (juce::TextEditor::backgroundColourId, theme::ink);
-    search.setColour (juce::TextEditor::outlineColourId, theme::edge);
     search.setIndents (8, 5);
     search.setTitle ("Search");
-    search.setTextToShowWhenEmpty ("Search these sounds", theme::faded);
+    search.setTextToShowWhenEmpty ("Search", theme::mid);
     search.onTextChange = [this] { refreshSounds(); };
     search.onEscapeKey = [this] { search.clear(); };
     search.onReturnKey = [this] { sounds.grabKeyboardFocus(); sounds.selectRow (0); };
@@ -84,6 +91,17 @@ SampleBrowser::SampleBrowser()
     sounds.onSelect = [this] { showProblem ({}); onAudition (library->sounds[(size_t) sounds.getValue()].path); };
     sounds.onAccept = [this] { accept(); };
     setLibrary (nullptr, {});
+}
+
+void SampleBrowser::showSampler (bool on)
+{
+    sampling = on;
+    soundsTab.setToggleState (! on, juce::dontSendNotification);
+    editTab.setToggleState (on, juce::dontSendNotification);
+    editor.setVisible (on);
+    for (auto* child : std::initializer_list<juce::Component*> { &genres, &types, &sounds, &search, &folderButton, &useButton })
+        child->setVisible (! on);
+    repaint();
 }
 
 void SampleBrowser::setLibrary (LibraryPtr newLibrary, const juce::String& statusWhenEmpty)
@@ -194,21 +212,28 @@ void SampleBrowser::accept()
 
 void SampleBrowser::paint (juce::Graphics& g)
 {
-    g.setColour (theme::bone);
+    if (sampling)
+        return;
+    g.setColour (theme::ink);
     g.setFont (theme::typed (13.5f));
-    g.drawFittedText (status.isNotEmpty() ? status : "Click a sound to hear it. Double-click to use it.", words, juce::Justification::centredLeft, 2, 0.9f);
+    g.drawFittedText (status, words, juce::Justification::centredLeft, 2, 0.9f);
 }
 
 void SampleBrowser::resized()
 {
     auto area = getLocalBounds().reduced (12, 10);
     auto top = area.removeFromTop (30);
+    soundsTab.setBounds (top.removeFromLeft (72));
+    top.removeFromLeft (4);
+    editTab.setBounds (top.removeFromLeft (60));
+    top.removeFromLeft (12);
+    closeButton.setBounds (top.removeFromRight (30));
+    top.removeFromRight (8);
     folderButton.setBounds (top.removeFromRight (getButtonWidth (folderButton.getButtonText())));
     top.removeFromRight (8);
     search.setBounds (top);
     area.removeFromTop (8);
-    editor.setBounds (area.removeFromBottom (108));
-    area.removeFromBottom (8);
+    editor.setBounds (area);
     auto bottom = area.removeFromBottom (30);
     useButton.setBounds (bottom.removeFromRight (getButtonWidth (useButton.getButtonText()) + 16));
     words = bottom.withTrimmedRight (10);

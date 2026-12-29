@@ -3,24 +3,40 @@
 namespace deadbeat
 {
 
-PatternColours getColours (const Pattern& p)
+PatternColours getColours (Pattern::Kind kind, bool chosen)
 {
-    if (p.kind == Pattern::Kind::audio)
-        return { juce::Colour (0xff241c1d), theme::bone, theme::faded };
-    if (p.kind == Pattern::Kind::automation)
-        return { theme::ink, theme::redText, theme::redText };
-    return p.kind == Pattern::Kind::drums ? PatternColours { theme::blood, theme::bone, theme::red }
-                                          : PatternColours { juce::Colour (0xff310a0f), theme::bone, juce::Colour (0xffa3202a) };
+    if (theme::isMachine())
+        switch (kind)
+        {
+            case Pattern::Kind::drums:   return { theme::accent, theme::onAccent, theme::accent };
+            case Pattern::Kind::notes:   return { theme::ink, theme::onInk, theme::ink };
+            case Pattern::Kind::audio:   return { theme::mix (0.3f), theme::ink, theme::mix (0.45f) };
+            default:                     return { theme::screen, theme::screenInk, theme::accent };
+        }
+    return chosen ? PatternColours { theme::accent, theme::onAccent, theme::accent } : PatternColours { theme::mix (0.2f), theme::ink, theme::line };
 }
 
-juce::Colour getTrackColour (int channel)
+void fillPattern (juce::Graphics& g, juce::Rectangle<float> area, Pattern::Kind kind, bool chosen, float corner, float alpha)
 {
-    if (channel < 0 || channel >= tracks::firstSend)
-        return theme::faded;
-    const auto t = tracks::isPad (channel) ? tracks::getMachine (channel) : channel;
-    const auto place = t < tracks::firstSynth ? (t - tracks::firstDrums) * 3 : t < tracks::firstAudio ? 1 + t - tracks::firstSynth : 3 + t - tracks::firstAudio;
-    const std::array<juce::Colour, 7> all { theme::red, juce::Colour (0xffffb3b0), juce::Colour (0xffc2455a), theme::bone, juce::Colour (0xffff7a59), juce::Colour (0xffd98a9c), juce::Colour (0xff9c1f3a) };
-    return all[(size_t) place % all.size()];
+    area = area.reduced (theme::stroke * 0.5f);
+    const auto colours = getColours (kind, chosen);
+    const auto r = theme::round (area, corner);
+    if (theme::isMachine())
+    {
+        g.setColour (theme::back);
+        g.fillRoundedRectangle (area, r);
+        const auto face = chosen ? area.reduced (3.5f) : area;
+        g.setColour (colours.fill.withAlpha (alpha < 1.0f ? alpha * 0.5f : 1.0f));
+        g.fillRoundedRectangle (face, theme::round (face, corner - (chosen ? 1.5f : 0.0f)));
+        g.setColour (chosen ? juce::Colours::white.interpolatedWith (theme::ink, 0.5f) : colours.edge.withMultipliedAlpha (alpha));
+        return g.drawRoundedRectangle (chosen ? area.reduced (0.5f) : area, r, chosen ? 2.5f : 1.0f);
+    }
+    if (alpha < 1.0f)
+    {
+        g.setColour (theme::back);
+        g.fillRoundedRectangle (area, r);
+    }
+    theme::drawFace (g, area, colours.fill, corner, alpha);
 }
 
 void drawPattern (juce::Graphics& g, juce::Rectangle<float> area, const Pattern& p, int length, juce::Colour ink, int offset, const ClipLook& look)
@@ -32,7 +48,7 @@ void drawPattern (juce::Graphics& g, juce::Rectangle<float> area, const Pattern&
 
     if (p.kind == Pattern::Kind::audio)
     {
-        const auto sound = look.find (p.audio.path);
+        const auto sound = look.find (p.audio);
         if (sound == nullptr)
         {
             g.setFont (theme::typed (13.0f));
@@ -42,8 +58,18 @@ void drawPattern (juce::Graphics& g, juce::Rectangle<float> area, const Pattern&
 
         const auto gain = juce::Decibels::decibelsToGain ((float) p.audio.gainDb);
         const auto middle = area.getCentreY(), half = area.getHeight() * 0.5f;
-        const auto slicesPerPixel = p.audio.toSeconds (1.0, look.bpm) / stepWidth / sound->getSeconds() * (double) sound->outline.size();
-        const auto first = (p.audio.toSeconds (offset, look.bpm) + p.audio.skip) / sound->getSeconds() * (double) sound->outline.size();
+        const auto seconds = sound->getSeconds() * sound->speed;            // of the file, however it's been stretched
+        const auto slicesPerPixel = p.audio.toSeconds (1.0, look.bpm) / stepWidth / seconds * (double) sound->outline.size();
+        const auto first = (p.audio.toSeconds (offset, look.bpm) + p.audio.skip) / seconds * (double) sound->outline.size();
+
+        // Its fades, measured along the clip
+        const auto perPixel = 15.0 / look.bpm / stepWidth;
+        const auto ends = juce::jmin ((double) area.getRight(), area.getX() + ((double) sound->outline.size() - first) / slicesPerPixel);
+        const auto fadeAt = [&] (double x)
+        {
+            const auto in = p.audio.fadeIn > 0.0 ? (x - area.getX()) * perPixel / p.audio.fadeIn : 1.0, out = p.audio.fadeOut > 0.0 ? (ends - x) * perPixel / p.audio.fadeOut : 1.0;
+            return (float) (juce::jlimit (0.0, 1.0, in) * juce::jlimit (0.0, 1.0, out));
+        };
         juce::RectangleList<float> bars;
         for (auto x = juce::jmax (area.getX(), std::floor (visible.getX())); x < juce::jmin (area.getRight(), visible.getRight()); x += 1.0f)
         {
@@ -54,10 +80,15 @@ void drawPattern (juce::Graphics& g, juce::Rectangle<float> area, const Pattern&
                 reach = reach.getUnionWith (sound->outline[(size_t) i]);
             if (from >= (double) sound->outline.size())
                 break;
-            const auto top = juce::jmin (1.0f, reach.getEnd() * gain) * half, bottom = juce::jmin (1.0f, -reach.getStart() * gain) * half;
+            const auto level = gain * fadeAt (x);
+            const auto top = juce::jmin (1.0f, reach.getEnd() * level) * half, bottom = juce::jmin (1.0f, -reach.getStart() * level) * half;
             bars.addWithoutMerging ({ x, middle - top, 1.0f, juce::jmax (1.0f, top + bottom) });
         }
         g.fillRectList (bars);
+        if (p.audio.fadeIn > 0.0)
+            g.drawLine (area.getX(), area.getBottom(), area.getX() + (float) (p.audio.fadeIn / perPixel), area.getY(), 1.5f);
+        if (p.audio.fadeOut > 0.0)
+            g.drawLine ((float) (ends - p.audio.fadeOut / perPixel), area.getY(), (float) ends, area.getBottom(), 1.5f);
         return;
     }
 

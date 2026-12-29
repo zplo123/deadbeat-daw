@@ -10,11 +10,18 @@ std::uint32_t Note::newId()
     return ++last;
 }
 
-bool DrumRow::plays (int tick) const
+bool DrumRow::plays (int tick, int swing) const
 {
-    const auto length = getTicks();
-    const auto times = get (tick / length);
-    return times > 0 && tick % length % (length / times) == 0;
+    // Swing makes the first of each two steps longer and the second shorter, rolls and all. Triplets have a lilt of their own.
+    const auto length = getTicks(), late = steps == 16 ? swing : 0;
+    const auto pair = tick / (2 * length), into = tick % (2 * length);
+    const auto isSecond = into >= length + late;
+    const auto from = isSecond ? into - length - late : into, room = isSecond ? length - late : length + late;
+    const auto times = get (2 * pair + (isSecond ? 1 : 0));
+    for (int n = 0; n < times; ++n)
+        if (from == n * room / times)
+            return true;
+    return false;
 }
 
 void DrumRow::set (int step, int times)
@@ -238,6 +245,19 @@ juce::String Song::freeName (const juce::String& like) const
 juce::String Song::freeTrackName (const juce::String& like) const
 {
     return getFreeName (like, [this] (const juce::String& name) { return std::any_of (tracks.begin(), tracks.end(), [&] (const Track& t) { return t.name == name; }); });
+}
+
+juce::String Song::getCopyName (const juce::String& like) const
+{
+    // Only a small number after a space counts it. "Bass 808" isn't the 808th one.
+    auto stem = like.trimEnd();
+    if (stem.endsWithChar (')') && stem.contains (" (") && stem.fromLastOccurrenceOf ("(", false, false).dropLastCharacters (1).containsOnly ("0123456789"))
+        stem = stem.upToLastOccurrenceOf (" (", false, false);        // the line of a take, such as "Vocals (2)"
+    if (const auto end = stem.fromLastOccurrenceOf (" ", false, false); end.length() < 3 && end.length() < stem.length() && end.isNotEmpty() && end.containsOnly ("0123456789"))
+        stem = stem.dropLastCharacters (end.length()).trimEnd();
+    for (int n = 2;; ++n)
+        if (const auto name = stem + " " + juce::String (n); std::none_of (tracks.begin(), tracks.end(), [&] (const Track& t) { return t.name == name; }))
+            return name;
 }
 
 Pattern& Song::add (const Track& track)
@@ -506,16 +526,36 @@ void Song::setStretch (std::uint32_t id, double stretch, double bpm)
     c->trimEnd = juce::jlimit (0.0, 0.999999, c->length - end);
 }
 
-void Song::revertSound (std::uint32_t id, double bpm)
+void Song::turnSound (std::uint32_t id, double bpm)
 {
-    setStretch (id, 1.0, bpm);
     auto* c = findClip (id);
     auto* p = c != nullptr ? find (c->pattern) : nullptr;
     if (p == nullptr || p->kind != Pattern::Kind::audio)
         return;
 
     auto& audio = p->audio;
-    audio.gainDb = audio.clean = audio.noiseFrom = audio.noiseTo = 0.0;
+    const auto from = audio.skip + audio.toSeconds (c->offset, bpm);
+    audio.skip = juce::jmax (0.0, audio.seconds - from - audio.toSeconds (c->length, bpm));
+    audio.backwards = ! audio.backwards;
+    c->offset = 0;
+    std::swap (c->trimStart, c->trimEnd);
+}
+
+void Song::revertSound (std::uint32_t id, double bpm)
+{
+    setStretch (id, 1.0, bpm);
+    if (const auto* clip = findClip (id))
+        if (const auto* sound = find (clip->pattern); sound != nullptr && sound->audio.backwards)
+            turnSound (id, bpm);
+    auto* c = findClip (id);
+    auto* p = c != nullptr ? find (c->pattern) : nullptr;
+    if (p == nullptr || p->kind != Pattern::Kind::audio)
+        return;
+
+    auto& audio = p->audio;
+    audio.gainDb = audio.clean = audio.noiseFrom = audio.noiseTo = audio.pitch = audio.fadeIn = audio.fadeOut = 0.0;
+    audio.tape = false;
+    audio.shape = {};
 
     // Where it would start if none had been cut off, which may fall between steps after a stretch
     const auto perStep = audio.toSeconds (1.0, bpm);
@@ -548,6 +588,7 @@ void Song::split (std::uint32_t id, int step)
     // Its own copy starts with what it plays, rather than bars it never gets to
     auto copy = *pattern;
     copy.id = second.pattern = Note::newId();
+    copy.audio.fadeIn = find (first->pattern)->audio.fadeOut = 0.0;      // nothing fades where it's cut
     if (copy.kind == Pattern::Kind::notes && second.offset > 0 && second.offset % stepsPerBar == 0 && second.offset + second.length <= copy.getSteps())
     {
         const auto from = std::exchange (second.offset, 0);
@@ -652,6 +693,52 @@ bool Song::isInKey (int pitch) const
     return (((keyMinor ? minor : major) >> ((pitch - keyRoot + 120) % 12)) & 1) != 0;
 }
 
+juce::String Song::getKeyName() const    { return pitchName (keyRoot).dropLastCharacters (1) + (keyMinor ? " minor" : " major"); }
+
+void Song::changeKey (int root, bool minor, bool moveNotes)
+{
+    if (root == keyRoot && minor == keyMinor)
+        return;
+
+    constexpr std::array<int, 7> inMinor { 0, 2, 3, 5, 7, 8, 10 }, inMajor { 0, 2, 4, 5, 7, 9, 11 };
+    const auto old = *this;
+    keyRoot = root;
+    keyMinor = minor;
+    if (! moveNotes)
+        return;
+
+    // Whichever way is shorter, without ending up an octave from where it all began
+    auto by = root - old.keyRoot;
+    if (std::abs (by) > 6)
+        by += by > 0 ? -12 : 12;
+    if (std::abs (keyMoved + by) > 11)
+        by += by > 0 ? -12 : 12;
+    keyMoved += by;
+
+    const auto& from = old.keyMinor ? inMinor : inMajor;
+    const auto& to = minor ? inMinor : inMajor;
+    for (auto& p : patterns)
+    {
+        const auto isIn = [&] (const Song& key) { return std::all_of (p.notes.begin(), p.notes.end(), [&] (const Note& n) { return key.isInKey (n.pitch); }); };
+        if (isIn (*this) && ! isIn (old))
+            continue;
+        for (auto& n : p.notes)
+        {
+            // Its place in the scale stays the same. One between two places stays just above the lower one.
+            const auto above = (n.pitch - old.keyRoot + 120) % 12;
+            size_t place = 6;
+            while (from[place] > above)
+                --place;
+            n.pitch += by + to[place] - from[place];
+            // One that Deadbeat wrote is never meant to be outside the key
+            if (n.by != Note::By::you && ! isInKey (n.pitch))
+                --n.pitch;
+            while (n.pitch < 0)                 n.pitch += 12;
+            while (n.pitch > Note::maxPitch)    n.pitch -= 12;
+        }
+    }
+}
+
 juce::String pitchName (int pitch)
 {
     constexpr std::array<const char*, 12> names { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
@@ -687,7 +774,7 @@ SongPlanPtr SongPlan::forPlace (const Song& song, int firstBar, int numBars, con
             const auto* track = song.findTrack (clip.track);
             if (track == nullptr || track->kind != pattern->kind || track->off || clip.muted)
                 continue;
-            const Part part { (size_t) (pattern - song.patterns.data()), clip.start - firstBar * stepsPerBar, clip.length, clip.offset, clip.id, track->slot, clip.trimStart, clip.trimEnd };
+            const Part part { (size_t) (pattern - song.patterns.data()), clip.start - firstBar * stepsPerBar, clip.length, clip.offset, clip.id, track->slot, clip.trimStart, clip.trimEnd, track->getSwingTicks() };
             if (pattern->kind != Pattern::Kind::automation)
             {
                 if (part.start < numBars * stepsPerBar && part.start + part.length > 0)
@@ -705,7 +792,8 @@ SongPlanPtr SongPlan::forPlace (const Song& song, int firstBar, int numBars, con
     for (auto& m : plan->moves)
         std::stable_sort (m.parts.begin(), m.parts.end(), [] (const Part& a, const Part& b) { return a.start < b.start; });
 
-    plan->hasFineHits = std::any_of (song.patterns.begin(), song.patterns.end(), needsTicks);
+    plan->hasFineHits = std::any_of (song.patterns.begin(), song.patterns.end(), needsTicks)
+                     || std::any_of (plan->parts.begin(), plan->parts.end(), [] (const Part& p) { return p.swing > 0; });
     return plan;
 }
 

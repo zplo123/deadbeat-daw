@@ -7,11 +7,11 @@
 namespace deadbeat
 {
 
-// One form on the desk: a coloured sheet with a ruled title.
+// One form on the desk: an outlined sheet with a title.
 class Sheet : public juce::Component
 {
 public:
-    Sheet (const juce::String& title, juce::Colour background);
+    explicit Sheet (const juce::String& title);
 
     void setHeading (const juce::String&);
     void setNote (const juce::String& cornerText);
@@ -23,7 +23,6 @@ protected:
 
 private:
     juce::String title, note, message;
-    juce::Colour background;
 };
 
 class Meter final : public juce::Component

@@ -8,16 +8,14 @@ namespace deadbeat
 {
 
 struct PatternColours { juce::Colour fill, ink, edge; };
-PatternColours getColours (const Pattern&);
-
-// Marks a track in the playlist, on the mixer and above its editor. By mixer channel, or -1 for automation.
-juce::Colour getTrackColour (int channel);
+PatternColours getColours (Pattern::Kind, bool chosen);
+void fillPattern (juce::Graphics&, juce::Rectangle<float>, Pattern::Kind, bool chosen, float corner = 5.0f, float alpha = 1.0f);     // the box behind a clip
 
 // What drawing sound files needs to know
 struct ClipLook
 {
     double bpm = 120.0;
-    std::function<SamplePtr (const juce::String& path)> find = [] (const juce::String&) { return SamplePtr(); };          // null while it's loading
+    std::function<SamplePtr (const AudioFile&)> find = [] (const AudioFile&) { return SamplePtr(); };          // null while it's loading
     std::function<bool (const juce::String& path)> isMissing = [] (const juce::String&) { return false; };
 };
 

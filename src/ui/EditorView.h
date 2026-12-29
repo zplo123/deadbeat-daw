@@ -15,7 +15,6 @@ public:
     {
         std::uint32_t track = 0;
         juce::String name, what;
-        juce::Colour colour;
         bool plays = false, chosen = false;               // whether it plays in the part of the song that's being worked on
         bool operator== (const Sound&) const = default;
     };
@@ -24,7 +23,7 @@ public:
     ~EditorView() override;
 
     std::function<void (std::uint32_t track)> onChoose;
-    std::function<void (std::uint32_t track, juce::Component& near)> onMenu;
+    std::function<void (std::uint32_t track, juce::Component& near)> onMenu, onRename;
     std::function<void()> onAdd, onStart;                  // onStart is for a sound with nothing to edit yet
 
     juce::TextButton addButton { "+ Add" };

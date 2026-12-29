@@ -17,7 +17,7 @@ public:
     std::function<void (std::function<void (Project&)>)> onEdit;
     std::function<void (std::uint32_t clip)> onChooseClip, onOpenClip;       // pressing one, and double-clicking it
     std::function<void (std::uint32_t track)> onOpenTrack;                       // from clicking its name
-    std::function<void (std::uint32_t track, juce::Component& near)> onTrackMenu;
+    std::function<void (std::uint32_t track, juce::Component& near)> onTrackMenu, onRenameTrack;
     std::function<void (juce::Component& near)> onAddTrack;
     std::function<void (double step)> onSeek;
     std::function<void (const std::set<std::uint32_t>& clips)> onConsolidate;
@@ -55,6 +55,7 @@ private:
     void changeSounds (std::function<void (Song&, const Clip&)>);
     void showSoundMenu (std::uint32_t clip);
     void useEdges (int how);
+    void placeActions();
     int getUnit() const                                    { return juce::jmax (1, snap); }
     bool isHeard (const Track&) const;
 
@@ -69,12 +70,12 @@ private:
     double head = -1.0;
 
     static constexpr std::array<int, 5> lengths { 0, 1, 4, stepsPerBar, 4 * stepsPerBar };
-    std::array<juce::TextButton, 5> snaps { juce::TextButton ("None"), juce::TextButton ("Step"), juce::TextButton ("Beat"), juce::TextButton ("Bar"), juce::TextButton ("4 bars") };
+    juce::ComboBox snaps;
     juce::TextButton duplicate { "Duplicate" }, split { "Split" }, mute { "Mute" }, remove { "Delete" }, lock { "Lock to tempo" }, clean { "Remove noise" }, join { "Consolidate" };
     juce::Slider amount { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     std::array<juce::TextButton, 3> ends { juce::TextButton ("Extend"), juce::TextButton ("Loop"), juce::TextButton ("Stretch") };
-    juce::String chosenText;
-    juce::Rectangle<int> snapLabel, endsLabel, nameArea;
+    juce::String message, amountText;                      // why something didn't work
+    juce::Rectangle<int> actions, amountLabel, nameArea;
     PatternPicker picker;
     std::unique_ptr<Timeline> timeline;
 };

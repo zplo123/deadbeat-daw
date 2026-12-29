@@ -17,7 +17,7 @@ inline std::vector<int> getNotes (const juce::String& patch)
         for (const auto& p : g.patches)
             if (p.name == patch)
             {
-                if (g.name == "808s and subs" || g.name == "Basses" || g.name.startsWith ("Growls"))
+                if (g.name == "808s and subs" || g.name == "Basses" || g.name.startsWith ("Growls") || g.name == "Riddim")
                     return { 33 };
                 if (p.mono || g.name.startsWith ("Risers"))
                     return { 60 };
@@ -129,6 +129,30 @@ struct SynthRig
     SynthPlanPtr plan;
 };
 
+inline void playEffects (SynthRig& rig, const SynthPatch& p, int note)
+{
+    std::vector<float> l, r;
+    Engine engine;
+    engine.prepare (rig.rate);
+    engine.metronomeOn = false;
+    engine.transport.setTempo (rig.bpm);
+    Project project;
+    project.synths[0] = p;
+    engine.setMixer (project.getPlayedMixer());
+    engine.setSynth (0, p);
+    engine.holdKey (0, note, 80);
+    float a[480], b[480];
+    float* outs[] { a, b };
+    for (size_t i = 0; i < rig.left.size(); i += 480)
+    {
+        engine.render (nullptr, 0, outs, 2, 480);
+        l.insert (l.end(), a, a + 480);
+        r.insert (r.end(), b, b + 480);
+    }
+    rig.left = l;
+    rig.right = r;
+}
+
 // The loudest 0.3 seconds, in dB
 inline double getLoudest (const SynthRig& rig)
 {
@@ -223,7 +247,7 @@ struct SynthTests final : juce::UnitTest
             expectEquals (TableStore::read (make (400, 256, true, 1.0f), problem)->getNumFrames(), 256);
             expectEquals (TableStore::read (make (3, 2048, false, 1.0f), problem)->getNumFrames(), 3);
             expectEquals (TableStore::read (make (1, 600, false, 1.0f), problem)->getNumFrames(), 2);
-            expect (TableStore::read (make (1, 50001, false, 1.0f), problem) == nullptr && problem.contains ("ordinary sound"));
+            expect (TableStore::read (make (1, 50001, false, 1.0f), problem) != nullptr);      // an ordinary sound, cut into grains
             expect (TableStore::read (juce::MemoryBlock ("not a sound at all", 18), problem) == nullptr);
             for (int i = 0; i < 60; ++i)                                    // cut short or scrambled
             {
@@ -331,6 +355,17 @@ struct SynthTests final : juce::UnitTest
             near (vibrato.swingHz(), 440.0, 3.0, "vibrato");
         }
 
+        beginTest ("The place in a table can be anywhere, not only on one of its waves");
+        {
+            auto p = still();
+            const auto last = (float) (Wavetables::get()[p.table[0]]->getNumFrames() - 1);
+            for (const auto place : { 0.0f, 0.313f, 0.5f, 0.777f, 1.0f })
+            {
+                p.values[osc (0, pos)] = place;
+                near (SynthPlan (p).values[osc (0, pos)], place, 0.011 / last, juce::String (place));
+            }
+        }
+
         beginTest ("High notes don't fold back as noise");
         for (const auto type : { Warp::none, Warp::bend, Warp::sync, Warp::squeeze, Warp::fm })
             for (const auto pitch : { 84, 101 })
@@ -373,7 +408,7 @@ struct SynthTests final : juce::UnitTest
                     SynthRig filtered (p);
                     for (auto* rig : { &plain, &filtered })
                     {
-                        rig->synth.start (60, 100, 0, 0);
+                        rig->synth.start (48, 100, 0, 0);
                         rig->run (0.3);
                         rig->run (6.0);
                     }
@@ -508,6 +543,24 @@ struct SynthTests final : juce::UnitTest
             expect (! rig.synth.scope.sounding && rig.peak() == 0.0f, p.name + " ends");
         }
 
+        beginTest ("Riddim presets are about as loud with their effects as without, and never clip");
+        for (const auto& g : SynthPatch::groups())
+            for (const auto& p : g.patches)
+                if (! p.effects.empty())
+                {
+                    SynthRig dry (p), wet (p);
+                    dry.run (0.01);
+                    dry.left.assign ((size_t) (3.0 * dry.rate), 0.0f);
+                    wet.left = dry.left;
+                    auto without = p;
+                    without.effectsOn = false;
+                    playEffects (dry, without, 33);
+                    playEffects (wet, p, 33);
+                    const auto a = getLoudest (dry), b = getLoudest (wet);
+                    logMessage ("    " + p.name + ": dry " + juce::String (a, 1) + " dB, wet " + juce::String (b, 1) + " dB, peak " + juce::String (juce::Decibels::gainToDecibels (wet.peak()), 1));
+                    expect (std::abs (a - b) < 5.0 && wet.peak() < 1.0f && b > -24.0, p.name);
+                }
+
         beginTest ("Presets: named once, in groups, with four macros that all do something");
         {
             juce::StringArray names;
@@ -515,7 +568,7 @@ struct SynthTests final : juce::UnitTest
                 names.add (p.name.toLowerCase());
             const auto total = names.size();
             names.removeDuplicates (false);
-            expect (names.size() == total && total > 95 && SynthPatch::groups().size() == 11);
+            expect (names.size() == total && total > 95 && SynthPatch::groups().size() == 12);
             expect (SynthPatch::factory().front().name == "Blank" && SynthPatch::factory ("No such thing").name == "Blank");
             for (const auto& g : SynthPatch::groups())
                 for (const auto& p : g.patches)
@@ -588,7 +641,7 @@ struct SynthTests final : juce::UnitTest
                     rig.run (0.05, way == 0 ? 512 : 1 + (n + note) % 97);
                     worst = juce::jmax (worst, rig.peak());
                 }
-                expect (worst < 8.0f, "loudest " + juce::String (worst));
+                expect (worst < 8.0f, "loudest " + juce::String (worst) + ", filters " + juce::String (p.filter[0]) + " " + juce::String (p.filter[1]) + ", warps " + juce::String (p.warp[0]) + " " + juce::String (p.warp[1]));
                 rig.run (0.2, way == 0 ? 512 : 77);
                 loud[way] = rig.loudness();
                 rig.synth.releaseKeys();
@@ -606,7 +659,11 @@ struct SynthTests final : juce::UnitTest
             {
                 p.values[osc (1, pos)] = 1.0f / 3.0f;
                 p.lfos[2].points = { { 0.0f, 0.1f }, { 0.123f, 0.9f }, { 0.123f, 0.2f }, { 1.0f, 0.4f } };
-                expect (SynthPatch::fromVar (juce::JSON::parse (juce::JSON::toString (p.toVar()))) == p, p.name);
+                auto loaded = SynthPatch::fromVar (juce::JSON::parse (juce::JSON::toString (p.toVar())));
+                expectEquals ((int) loaded.effects.size(), (int) p.effects.size());
+                for (size_t i = 0; i < juce::jmin (loaded.effects.size(), p.effects.size()); ++i)
+                    loaded.effects[i].id = p.effects[i].id;              // which aren't saved
+                expect (loaded == p, p.name);
             }
             Project project;
             project.synths[1].name = "Mine";

@@ -148,6 +148,31 @@ struct Noise
     float next()    { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return (float) (int) seed * (1.0f / 2147483648.0f); }
 };
 
+// Runs a curve at a multiple of the sample rate, so the harmonics it adds don't fold back as harsh noise
+struct Bender
+{
+    explicit Bender (size_t doublings) : oversampling (2, doublings, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true) {}
+    juce::dsp::Oversampling<float> oversampling;
+
+    int allocate (int most)    { oversampling.initProcessing ((size_t) most); return juce::roundToInt (oversampling.getLatencyInSamples()); }
+    void clear()               { oversampling.reset(); }
+
+    template <typename Curve>
+    void run (float* left, float* right, int count, Curve&& curve)
+    {
+        float* sides[] { left, right };
+        juce::dsp::AudioBlock<float> block (sides, 2, (size_t) count);
+        auto up = oversampling.processSamplesUp (block);
+        for (size_t side = 0; side < 2; ++side)
+        {
+            auto* data = up.getChannelPointer (side);
+            for (size_t i = 0; i < up.getNumSamples(); ++i)
+                data[i] = curve (data[i]);
+        }
+        oversampling.processSamplesDown (block);
+    }
+};
+
 // Added hiss and crackle should stop soon after the music does
 struct Presence
 {
@@ -340,6 +365,11 @@ std::shared_ptr<Effect> makeTone (EffectType);      // these return null for typ
 std::shared_ptr<Effect> makeDirt (EffectType);
 std::shared_ptr<Effect> makeSpace (EffectType);
 std::shared_ptr<Effect> makeMotion (EffectType);
+std::shared_ptr<Effect> makeVoice (EffectType);
 std::shared_ptr<Effect> makeShaper();
+std::shared_ptr<Effect> makeDynamicEq (bool linear);
+std::shared_ptr<Effect> makeComb();
+std::shared_ptr<Effect> makeTonal();
+std::shared_ptr<Effect> makeLoudness();
 
 } // namespace deadbeat::parts

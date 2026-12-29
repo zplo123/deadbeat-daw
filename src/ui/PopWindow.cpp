@@ -3,7 +3,7 @@
 namespace deadbeat
 {
 
-PopWindow::PopWindow (const juce::String& name, juce::Component& c, juce::Point<int> smallest) : content (c), least (smallest), heading (name), colour (theme::red), edges (this, &limits)
+PopWindow::PopWindow (const juce::String& name, juce::Component& c, juce::Point<int> smallest) : content (c), least (smallest), heading (name), edges (this, &limits)
 {
     setTitle (name + " window");
     setOpaque (true);
@@ -14,16 +14,17 @@ PopWindow::PopWindow (const juce::String& name, juce::Component& c, juce::Point<
     setUpButton (*this, closeButton, "Close this window", [this] { onClose(); });
     fillButton.setTitle ("Fill " + name);
     closeButton.setTitle ("Close " + name);
+    theme::setKind ({ &fillButton, &closeButton }, theme::Key::name);
+    theme::setIcon (fillButton, "fill");
     edges.setBorderThickness (juce::BorderSize<int> (border));
     addAndMakeVisible (edges);
 }
 
-void PopWindow::setHeading (const juce::String& text, juce::Colour c)
+void PopWindow::setHeading (const juce::String& text)
 {
-    if (heading == text && colour == c)
+    if (heading == text)
         return;
     heading = text;
-    colour = c;
     resized();
     repaint();
 }
@@ -80,6 +81,7 @@ void PopWindow::fit()
     const juce::ScopedValueSetter<bool> scope (fitting, true);
     edges.setVisible (! filled);
     fillButton.setButtonText (filled ? "Restore" : "Fill");
+    theme::setIcon (fillButton, filled ? "restore" : "fill");
     setBounds (filled ? room : place.withSize (juce::jmin (room.getWidth(), juce::jmax (least.x, place.getWidth())), juce::jmin (room.getHeight(), juce::jmax (least.y, place.getHeight())))
                                     .constrainedWithin (room));
     resized();
@@ -113,11 +115,11 @@ void PopWindow::resized()
     shield.setBounds (getLocalBounds());
     auto area = getLocalBounds().reduced (filled ? 1 : border);
     auto top = area.removeFromTop (titleHeight).reduced (6, 3);
-    closeButton.setBounds (top.removeFromRight (32));
+    closeButton.setBounds (top.removeFromRight (30));
     top.removeFromRight (4);
-    fillButton.setBounds (top.removeFromRight (70));
+    fillButton.setBounds (top.removeFromRight (30));
     top.removeFromRight (10);
-    titleArea = top.removeFromLeft (juce::jmin (300, juce::GlyphArrangement::getStringWidthInt (theme::heading (22.0f), heading) + 30));
+    titleArea = top.removeFromLeft (juce::jmin (300, juce::GlyphArrangement::getStringWidthInt (theme::title (headingHeight), heading) + (theme::isMachine() ? 32 : 24)));
     if (extra != nullptr)
         extra->setBounds (top.removeFromLeft (juce::jmin (top.getWidth(), extraWidth)));
     content.setBounds (area);
@@ -125,19 +127,34 @@ void PopWindow::resized()
 
 void PopWindow::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::tint);
+    g.fillAll (theme::plate);
     const auto bar = getLocalBounds().removeFromTop (titleHeight + (filled ? 1 : border));
-    g.setColour (front ? theme::oxblood : theme::deep);
+    g.setColour (theme::getBar (front));
     g.fillRect (bar);
-    g.setColour (front ? theme::red : theme::edge);
-    g.drawRect (getLocalBounds(), front ? 2 : 1);
+    g.setColour (theme::back);                             // and a step down to what's inside
+    g.fillRect (bar.toFloat().withTop ((float) bar.getBottom() - 1.5f));
+    if (theme::isMachine())
+        theme::drawScrew (g, { 12.0f, (float) titleArea.getCentreY() });
+    g.setColour (front ? theme::ink : theme::mid);
+    g.setFont (theme::title (headingHeight));
+    g.drawFittedText (heading, titleArea.withTrimmedLeft (theme::isMachine() ? 16 : 8), juce::Justification::centredLeft, 1, 0.6f);
+}
 
-    auto area = titleArea;
-    g.setColour (colour);
-    g.fillRect (area.removeFromLeft (6).reduced (0, 3));
-    g.setColour (theme::bone);
-    g.setFont (theme::heading (22.0f));
-    g.drawFittedText (heading, area.withTrimmedLeft (8), juce::Justification::centredLeft, 1, 0.6f);
+void PopWindow::paintOverChildren (juce::Graphics& g)
+{
+    // Its round corners, over whatever's in them. Nearly everything that's redrawn is nowhere near.
+    const auto area = getLocalBounds().toFloat();
+    const auto corner = theme::round (area, 7.0f);
+    if (getLocalBounds().reduced (juce::roundToInt (juce::jmax (2.0f, corner * 0.4f))).contains (g.getClipBounds()))
+        return;
+    juce::Path corners;
+    corners.setUsingNonZeroWinding (false);
+    corners.addRectangle (area.expanded (0.5f));
+    corners.addRoundedRectangle (area.reduced (0.5f), corner);
+    g.setColour (theme::back);
+    g.fillPath (corners);
+    g.setColour (front ? theme::line : theme::low);
+    g.drawRoundedRectangle (area.reduced (theme::stroke * 0.5f), corner, theme::stroke);
 }
 
 void PopWindow::mouseDown (const juce::MouseEvent& e)

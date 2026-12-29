@@ -11,7 +11,7 @@ namespace deadbeat
 // so a project opens on any computer.
 struct Project
 {
-    static constexpr int formatVersion = 11;
+    static constexpr int formatVersion = 14;
     static constexpr double minBpm = 20.0, maxBpm = 300.0;
 
     double bpm = 84.0;
@@ -27,6 +27,9 @@ struct Project
 
     // A track with its own sound, or null if there's no room for another. A synth starts with this patch, and drums and synths with an empty clip to write in.
     Track* addTrack (Pattern::Kind, const juce::String& name = {}, const SynthPatch& = SynthPatch::factory ("Blank"), int start = 0, int length = 4 * stepsPerBar);
+    // Another one just under it with the same sound, effects and levels, which can then be changed on its own. With clips it also gets everything
+    // that plays on it, and the automation that moves its knobs, as far as there's room. Null if there's no room for another track.
+    const Track* duplicateTrack (std::uint32_t track, bool withClips);
     void removeTrack (std::uint32_t track);               // along with its sound, its place on the mixer and any automation of them
 
     // A place on the mixer that every track can send some of its sound to, with an effect on it. Gives its channel, or -1 if there are no more.
@@ -34,6 +37,7 @@ struct Project
     void removeSend (int channel);
 
     juce::String getTrackName (int channel) const;        // on the mixer
+    MixerSettings getPlayedMixer() const;                 // with each synth's own effects ahead of its track's
     juce::String getSynthName (int synth) const    { return getTrackName (tracks::firstSynth + synth); }
 
     void removeAutomation (const std::function<bool (const Target&)>& isGone);

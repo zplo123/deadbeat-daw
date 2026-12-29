@@ -461,7 +461,7 @@ void Engine::playDrums (std::int64_t tick, int offset)
 
         const auto at = (into + part.offset * ticksPerStep) % (pattern.getSteps() * ticksPerStep);
         for (int i = 0; i < numPads; ++i)
-            if (pattern.rows[(size_t) i].plays (at))
+            if (pattern.rows[(size_t) i].plays (at, part.swing))
             {
                 drums[(size_t) part.slot].trigger (i, kit->pads[(size_t) i].sample, kit->pads[(size_t) i].settings);
                 if (i == 0 && kit->pads[0].sample != nullptr)
@@ -549,6 +549,7 @@ void Engine::renderSong (int count)
             }
             auto& track = mixer.getTrack (tracks::firstSynth + s);
             synths[(size_t) s].render (track.getWritePointer (0) + done, track.getWritePointer (1) + done, (int) (until - done), transport.getTempo());
+            mixer.setNote (tracks::firstSynth + s, synths[(size_t) s].getNote());
         }
 
         for (auto i = done; i < until; ++i)

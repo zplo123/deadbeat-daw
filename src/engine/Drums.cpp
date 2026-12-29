@@ -8,6 +8,21 @@ namespace
     constexpr int attackLength = 32;   // softens the click of starting in the middle of a sound
 }
 
+PadSettings PadSettings::getRest() const
+{
+    PadSettings rest;
+    rest.path = path;
+    rest.gainDb = gainDb;
+    rest.cutsItself = cutsItself;
+    rest.cutGroup = cutGroup;
+    return rest;
+}
+
+bool PadSettings::sameHit (const PadSettings& other) const
+{
+    return path == other.path && start == other.start && end == other.end && pitch == other.pitch && fadeMs == other.fadeMs && reverse == other.reverse && shape == other.shape;
+}
+
 void SamplePlayer::trigger (int pad, const SamplePtr& sample, const PadSettings& settings)
 {
     if (sample == nullptr)

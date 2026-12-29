@@ -9,15 +9,16 @@ namespace
 
     using Progressions = std::vector<std::array<int, 4>>;
 
-    // By feel: dark, sad, hopeful. 0 is the home chord, so 0 5 2 6 is what musicians call 1-6-3-7.
+    // By feel: dark, sad, hopeful. 0 is the home chord, so 0 5 2 6 is what musicians call 1-6-3-7. They all start at home,
+    // or the same notes would sound like another key.
     const std::array<Progressions, 3> inMinor { {
-        { { 0, 0, 5, 4 }, { 0, 5, 3, 4 }, { 0, 3, 0, 5 }, { 0, 6, 5, 4 }, { 0, 0, 3, 5 }, { 0, 5, 0, 4 } },
-        { { 0, 5, 2, 6 }, { 0, 3, 5, 4 }, { 5, 6, 0, 0 }, { 0, 4, 5, 3 }, { 5, 3, 0, 4 }, { 0, 2, 5, 3 } },
-        { { 5, 2, 6, 0 }, { 2, 6, 0, 5 }, { 0, 2, 6, 3 }, { 5, 6, 2, 0 }, { 2, 5, 0, 6 }, { 3, 5, 2, 6 } } } };
+        { { 0, 0, 5, 4 }, { 0, 5, 3, 4 }, { 0, 3, 0, 5 }, { 0, 6, 0, 5 }, { 0, 0, 3, 5 }, { 0, 5, 0, 4 }, { 0, 3, 0, 4 } },
+        { { 0, 5, 2, 6 }, { 0, 3, 5, 4 }, { 0, 0, 5, 6 }, { 0, 4, 5, 3 }, { 0, 3, 5, 6 }, { 0, 2, 5, 3 }, { 0, 5, 0, 6 } },
+        { { 0, 2, 6, 3 }, { 0, 6, 5, 6 }, { 0, 2, 5, 6 }, { 0, 3, 6, 0 }, { 0, 6, 3, 0 }, { 0, 3, 2, 6 } } } };
     const std::array<Progressions, 3> inMajor { {
-        { { 5, 3, 1, 4 }, { 5, 1, 3, 4 }, { 5, 3, 5, 4 }, { 5, 2, 3, 3 }, { 1, 5, 3, 4 } },
-        { { 5, 3, 0, 4 }, { 3, 4, 5, 5 }, { 0, 2, 5, 3 }, { 5, 4, 3, 3 }, { 0, 5, 1, 4 } },
-        { { 0, 4, 5, 3 }, { 0, 3, 4, 3 }, { 3, 0, 4, 5 }, { 0, 5, 3, 4 }, { 0, 3, 5, 4 } } } };
+        { { 0, 5, 1, 4 }, { 0, 0, 5, 4 }, { 0, 5, 0, 3 }, { 0, 2, 3, 0 }, { 0, 1, 3, 4 } },
+        { { 0, 5, 3, 4 }, { 0, 2, 5, 3 }, { 0, 2, 3, 4 }, { 0, 3, 1, 4 }, { 0, 5, 0, 4 } },
+        { { 0, 4, 5, 3 }, { 0, 3, 4, 3 }, { 0, 3, 0, 4 }, { 0, 4, 0, 3 }, { 0, 0, 3, 4 }, { 0, 3, 5, 4 } } } };
 
     struct Hit { int start, length; };
     using Rhythm = std::vector<Hit>;
@@ -65,6 +66,12 @@ int Writer::indexFrom (int lowest) const
     return index;
 }
 
+bool Writer::isInKey (int pitch) const
+{
+    const auto& scale = minor ? minorSteps : majorSteps;
+    return std::find (scale.begin(), scale.end(), (pitch - root + 120) % 12) != scale.end();
+}
+
 bool Writer::isInChord (int pitch, int degree) const
 {
     for (const auto above : { 0, 2, 4 })
@@ -79,27 +86,121 @@ const Writer::Chord& Writer::at (const Chords& chords, int step)
     return found != chords.end() ? *found : chords.back();
 }
 
-// A chord a bar, or two in a short clip so there's still something to it
-Writer::Chords Writer::makeProgression (int steps, Feel feel)
+// How well a chord fits what plays in a stretch: its own notes count for it and any others against it. Notes outside the key say nothing.
+double Writer::rate (const Notes& playing, int start, int length, int degree) const
 {
-    auto degrees = pick ((minor ? inMinor : inMajor)[choose (feel, random)]);
-
-    // Now and then, a chord that shares two notes with the one it replaces
-    if (random.nextInt (3) == 0)
+    auto score = degree == 0 ? 0.1 * length : 0.0;                          // home, if there's little to choose between them
+    const Note* lowest = nullptr;
+    std::array<bool, 3> has {};
+    for (const auto& n : playing)
     {
-        const auto which = (size_t) (1 + random.nextInt (2));
-        const auto swapped = degreeOf (degrees[which] + (random.nextBool() ? 2 : -2));
-        if (swapped != getOdd() && swapped != degrees[which - 1] && swapped != degrees[which + 1])
-            degrees[which] = swapped;
+        const auto overlap = juce::jmin (n.start + n.length, start + length) - juce::jmax (n.start, start);
+        if (overlap <= 0 || ! isInKey (n.pitch))
+            continue;
+        const auto is = [&] (int above) { return (n.pitch - pitchAt (degree + above)) % 12 == 0; };
+        for (size_t i = 0; i < has.size(); ++i)
+            has[i] = has[i] || is ((int) i * 2);
+        // A written bassline has the root where each chord starts, and only passes through the rest
+        const auto written = n.by == Note::By::bass;
+        if (written && n.start == start && ! is (0) && ! is (2) && ! is (4))
+            score -= 1.0e3;
+        score += overlap * (written && n.start == start ? 3.0 : 1.0) * (is (0) ? 1.3 : is (2) || is (4) ? 1.0 : is (6) ? 0.8 : -1.0);
+        if (! (written && n.start != start) && (lowest == nullptr || n.pitch < lowest->pitch))
+            lowest = &n;
+    }
+    if (lowest != nullptr && (lowest->pitch - pitchAt (degree)) % 12 == 0)
+        score += 0.6 * lowest->length;
+    // The unstable chord is only it if all of it is there. One or two of its notes belong to a better one.
+    return degree == getOdd() && ! (has[0] && has[1] && has[2]) ? -1.0e6 : score;
+}
+
+bool Writer::fitsKey (const Notes& notes) const
+{
+    auto in = 0, all = 0;
+    for (const auto& n : notes)
+    {
+        all += n.length;
+        in += isInKey (n.pitch) ? n.length : 0;
+    }
+    return in * 5 >= all * 4;
+}
+
+// Chords or a bassline say which chords these are. A tune alone could go with many.
+bool Writer::isClear (const Notes& playing, int steps) const
+{
+    auto clear = 0, heard = 0;
+    for (int bar = 0; bar < steps; bar += stepsPerBar)
+    {
+        auto any = false, is = false;
+        for (const auto& n : playing)
+        {
+            if (n.start >= bar + stepsPerBar || n.start + n.length <= bar)
+                continue;
+            any = true;
+            std::array<bool, 12> together {};
+            for (const auto& other : playing)
+                if (other.start <= n.start && other.start + other.length > n.start)
+                    together[(size_t) (other.pitch % 12)] = true;
+            is = is || n.by == Note::By::chords || n.by == Note::By::bass || n.pitch < 48 || std::count (together.begin(), together.end(), true) > 2;
+        }
+        heard += any;
+        clear += is;
+    }
+    return heard > 0 && clear * 2 >= heard;
+}
+
+Writer::Chords Writer::chordsFor (const Notes& playing, int steps, Feel feel)
+{
+    if (playing.empty() || ! fitsKey (playing))
+        return makeProgression (steps, feel);
+    return isClear (playing, steps) ? findChords (playing, steps) : makeProgression (steps, feel, playing);
+}
+
+// A chord a bar, or two in a short clip so there's still something to it
+Writer::Chords Writer::makeProgression (int steps, Feel feel, const Notes& playing)
+{
+    const auto each = steps <= 2 * stepsPerBar ? stepsPerBar / 2 : (int) stepsPerBar;
+    const auto& tables = minor ? inMinor : inMajor;
+    auto degrees = pick (tables[choose (feel, random)]);
+
+    if (! playing.empty())
+    {
+        // Any of the ones that suit it about as well as the best does
+        std::vector<std::pair<double, std::array<int, 4>>> rated;
+        auto best = -1.0e9, weight = 0.0;
+        for (const auto& n : playing)
+            weight += n.length;
+        for (size_t f = 0; f < tables.size(); ++f)
+            if (feel == Feel::any || f == (size_t) feel - 1)
+                for (const auto& p : tables[f])
+                {
+                    auto score = 0.0;
+                    for (int start = 0; start < steps; start += each)
+                        score += rate (playing, start, juce::jmin (each, steps - start), p[(size_t) (start / each) % p.size()]);
+                    rated.push_back ({ score, p });
+                    best = juce::jmax (best, score);
+                }
+        std::erase_if (rated, [&] (const auto& r) { return r.first < best - 0.15 * weight; });
+        degrees = pick (rated).second;
+    }
+    // Now and then, a chord that shares two notes with the one it replaces
+    else if (random.nextInt (4) == 0)
+    {
+        const auto swapped = degreeOf (degrees[2] + (random.nextBool() ? 2 : -2));
+        if (swapped != getOdd() && degrees[2] != 0 && swapped != degrees[1] && swapped != degrees[3])
+            degrees[2] = swapped;
     }
 
-    const auto each = steps <= 2 * stepsPerBar ? stepsPerBar / 2 : (int) stepsPerBar;
+    // With room for only two, the second is one that leads straight back
+    if (steps <= stepsPerBar && playing.empty())
+        degrees[1] = pick (std::array { 3, 5 });
+
     Chords made;
     for (int start = 0; start < steps; start += each)
         made.push_back ({ start, juce::jmin (each, steps - start), degrees[(size_t) (start / each) % degrees.size()] });
 
     // The second time round can end by leaning back towards the start
-    if (made.size() >= 8 && random.nextBool())
+    if (made.size() >= 8 && playing.empty() && random.nextBool())
         if (const auto lean = random.nextBool() ? 4 : minor ? 6 : 3; made[made.size() - 2].degree != lean)
             made.back().degree = lean;
     return made;
@@ -107,35 +208,17 @@ Writer::Chords Writer::makeProgression (int steps, Feel feel)
 
 Writer::Chords Writer::findChords (const Notes& playing, int steps) const
 {
-    // How well a chord fits what plays in a stretch: its own notes count for it and any others against it
-    const auto rate = [&] (int start, int length, int degree)
-    {
-        auto score = degree == getOdd() ? -2.0 : 0.0;
-        const Note* lowest = nullptr;
-        for (const auto& n : playing)
-        {
-            const auto overlap = juce::jmin (n.start + n.length, start + length) - juce::jmax (n.start, start);
-            if (overlap <= 0)
-                continue;
-            const auto is = [&] (int above) { return (n.pitch - pitchAt (degree + above)) % 12 == 0; };
-            score += overlap * (is (0) ? 1.3 : is (2) || is (4) ? 1.0 : is (6) ? 0.8 : -1.0);
-            if (lowest == nullptr || n.pitch < lowest->pitch)
-                lowest = &n;
-        }
-        if (lowest != nullptr && (lowest->pitch - pitchAt (degree)) % 12 == 0)
-            score += 0.6 * lowest->length;
-        return score;
-    };
     const auto best = [&] (int start, int length)
     {
         std::pair<double, int> found { -1.0e9, 0 };
         for (int degree = 0; degree < 7; ++degree)
-            if (const auto score = rate (start, length, degree); score > found.first)
+            if (const auto score = rate (playing, start, length, degree); score > found.first)
                 found = { score, degree };
         return found;
     };
-    const auto isSilent = [&] (int start, int length) { return std::none_of (playing.begin(), playing.end(), [=] (const Note& n) { return n.start < start + length && n.start + n.length > start; }); };
+    const auto isSilent = [&] (int start, int length) { return std::none_of (playing.begin(), playing.end(), [=] (const Note& n) { return isInKey (n.pitch) && n.start < start + length && n.start + n.length > start; }); };
 
+    const auto written = std::any_of (playing.begin(), playing.end(), [] (const Note& n) { return n.by == Note::By::bass; });    // where a missed chord matters less than a made-up one
     Chords found;
     auto waiting = 0;                                                       // silence at the start belongs to the first chord
     const auto add = [&] (int start, int length, int degree)
@@ -161,7 +244,9 @@ Writer::Chords Writer::findChords (const Notes& playing, int steps) const
         // Two chords in a bar only if they fit clearly better than one
         const auto whole = best (bar, length);
         if (half > 0 && ! isSilent (bar, half) && ! isSilent (bar + half, length - half))
-            if (const auto first = best (bar, half), second = best (bar + half, length - half); first.second != second.second && first.first + second.first > whole.first * 1.25 + 1.0)
+            if (const auto first = best (bar, half), second = best (bar + half, length - half); first.second != second.second
+                && (first.first + second.first > whole.first * (written ? 1.25 : 1.1) + 1.0
+                    || std::any_of (playing.begin(), playing.end(), [&] (const Note& n) { return written && (n.start == bar || n.start == bar + half) && isInKey (n.pitch) && ! isInChord (n.pitch, whole.second); })))
             {
                 add (bar, half, first.second);
                 add (bar + half, length - half, second.second);
@@ -192,6 +277,10 @@ Writer::Notes Writer::writeChords (const Chords& chords, int steps)
                     notes.push_back (pitchAt (index));
             if (notes.front() != pitchAt (lowest))
                 continue;                                                   // the same notes as from the next one up
+            if (std::adjacent_find (notes.begin(), notes.end(), [] (int a, int b) { return b - a == 1; }) != notes.end())
+                continue;                                                   // two notes that close together grind
+            if ((before.empty() || (isFull && chord.degree == 0)) && degreeOf (lowest) != chord.degree)
+                continue;                                                   // turned over, a home chord with four notes is another key's
             auto distance = 0.0;
             for (size_t i = 0; i < notes.size(); ++i)
                 distance += std::abs (notes[i] - (before.empty() ? middle : (double) before[i]));
@@ -259,6 +348,29 @@ Writer::Notes Writer::writeBass (const Chords& chords, int steps, Pace pace)
             add (start, juce::jmin (hit.length, chordEnd - start), index);
         }
 
+    // If it follows chords that never go home, the home note still comes in where it belongs to one of them
+    const auto isHome = [this] (const Note& n) { return (n.pitch - root) % 12 == 0; };
+    if (std::none_of (made.begin(), made.end(), isHome))
+        for (auto& n : made)
+        {
+            const auto& chord = at (chords, n.start);
+            if (n.start == chord.start || ! isInChord (root, chord.degree))
+                continue;
+            const auto index = indexFrom (n.pitch), down = degreeOf (index);
+            n.pitch = pitchAt (index - down + (down > 3 ? 7 : 0));
+            if (n.pitch < 28)
+                n.pitch += 12;
+        }
+    if (std::none_of (made.begin(), made.end(), isHome))
+        for (size_t i = 0; i < made.size(); ++i)
+            if (auto& n = made[i]; n.length >= 8 && isInChord (root, at (chords, n.start).degree))
+            {
+                const auto half = n.length / 2;
+                n.length -= half;
+                add (n.start + n.length, half, indexFrom (28 + (root - 28 + 120) % 12));
+                break;
+            }
+
     // Whatever the rhythm, the root is there when the chord changes
     for (const auto& chord : chords)
         if (chord.start < steps && std::none_of (made.begin(), made.end(), [&] (const Note& n) { return n.start == chord.start; }))
@@ -271,6 +383,43 @@ Writer::Notes Writer::writeBass (const Chords& chords, int steps, Pace pace)
         }
     std::sort (made.begin(), made.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
     return made;
+}
+
+// The nearest note that sounds right over a chord: one of its own, or in passing a steady one of the key that doesn't grind against it
+int Writer::settle (int index, int degree, bool onChord, int lowest, int highest) const
+{
+    for (const auto by : { 0, 1, -1, 2, -2, 3, -3 })
+    {
+        const auto next = index + by;
+        if (next < lowest || next > highest)
+            continue;
+        const auto pitch = pitchAt (next), place = degreeOf (next);
+        // Leaving out these two gives the five-note scale most tunes are made of
+        const auto isSteady = minor ? place != 1 && place != 5 : place != 3 && place != 6;
+        if (isInChord (pitch, degree) || (! onChord && isSteady && ! isInChord (pitch - 1, degree)))
+            return next;
+    }
+    return index;
+}
+
+Note Writer::refit (Note n, const Chords& before, const Chords& after) const
+{
+    if (after.empty() || ! isInKey (n.pitch))
+        return n;
+    const auto& to = at (after, n.start);
+    auto index = indexFrom (n.pitch);
+    if (n.by == Note::By::bass)
+    {
+        const auto from = n.start == to.start || before.empty() ? degreeOf (index) : at (before, n.start).degree;
+        const auto up = degreeOf (to.degree - from);
+        index += up > 3 ? up - 7 : up;
+        while (pitchAt (index) < 28)    index += 7;
+        while (pitchAt (index) > 55)    index -= 7;
+    }
+    else
+        index = settle (index, to.degree, n.start % 8 == 0 || n.length >= 4 || n.start == to.start, 0, indexFrom (100));
+    n.pitch = pitchAt (index);
+    return n;
 }
 
 // A short idea that comes back: A B A C, where C comes to rest
@@ -295,21 +444,16 @@ Writer::Notes Writer::writeMelody (const Chords& chords, int steps, Pace pace)
         }
         return idea;
     };
-    const auto a = invent();
+    auto a = invent();
     auto b = invent();
+    // The first idea begins on a note of the home chord, and most often on the home note
+    constexpr std::array<int, 5> firsts { 0, 0, 0, 2, 4 };
+    a.from = lowest + degreeOf (pick (firsts) - lowest);
     if (random.nextBool())                                                  // often the same rhythm with another tune
     {
         b.starts = a.starts;
         b.moves.resize (b.starts.size(), 1);
     }
-
-    const auto getNearest = [&] (int index, const Chord& chord)
-    {
-        for (const auto by : { 0, 1, -1, 2, -2 })
-            if (index + by >= lowest && index + by <= highest && isInChord (pitchAt (index + by), chord.degree))
-                return index + by;
-        return index;
-    };
 
     Notes made;
     const auto numBars = (steps + stepsPerBar - 1) / stepsPerBar;
@@ -334,9 +478,13 @@ Writer::Notes Writer::writeMelody (const Chords& chords, int steps, Pace pace)
             auto next = i + 1 < idea.starts.size() && ! isEnding ? from + idea.starts[i + 1] : end;
             const auto& chord = at (chords, start);
             next = juce::jmin (next, start + (isEnding ? 8 : speed == 0 ? 8 : 6));
-            // Strong beats and long notes are part of the chord. The ones between only have to be in the key.
-            if (start % 8 == 0 || next - start >= 4 || isEnding || start == chord.start)
-                index = getNearest (index, chord);
+            // Strong beats and long notes are part of the chord. The ones between only have to sit well with it.
+            index = settle (index, chord.degree, start % 8 == 0 || next - start >= 4 || isEnding || start == chord.start, lowest, highest);
+            if (isEnding && isInChord (root, chord.degree))                 // a tune rests at home if it can
+            {
+                const auto down = degreeOf (index), home = index - down + (down > 3 ? 7 : 0);
+                index = home < lowest ? home + 7 : home > highest ? home - 7 : home;
+            }
             if (const auto changes = chord.start + chord.length; next > changes && ! isInChord (pitchAt (index), at (chords, changes).degree))
                 next = changes;
             made.push_back ({ pitchAt (index), start, next - start, start % 8 == 0 ? 88 : start % 4 == 0 ? 80 : 70 + random.nextInt (6) });

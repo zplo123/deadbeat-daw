@@ -6,7 +6,7 @@
 namespace deadbeat
 {
 
-// The pop-up for one drum: every sound it could have, by genre and type, and how it plays the one it has.
+// Beside the beat, for one drum: every sound it could have, by genre and type, or the sampler for the one it has.
 // Moving through the sounds plays them.
 class SampleBrowser final : public juce::Component
 {
@@ -14,13 +14,15 @@ public:
     SampleBrowser();
 
     std::function<void (const juce::String& path)> onAudition, onUse;
-    std::function<void()> onChooseFolder;
+    std::function<void()> onChooseFolder, onClose;
     SampleEditor editor;
 
     void setLibrary (LibraryPtr, const juce::String& statusWhenEmpty);
     void open (SampleLibrary::Type, const juce::String& currentPath);      // at the drum's own sound, or just its type
     void setCurrent (const juce::String& path);                            // without moving the lists
     void showProblem (const juce::String&);
+
+    void showSampler (bool);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -60,7 +62,8 @@ private:
     juce::Rectangle<int> words;
     List genres { "Genres" }, types { "Types" }, sounds { "Sounds" };
     juce::TextEditor search;
-    juce::TextButton folderButton { "Change folder" }, useButton { "Use this sound" };
+    bool sampling = false;
+    juce::TextButton soundsTab { "Sounds" }, editTab { "Edit" }, folderButton { "Change folder" }, useButton { "Use this sound" }, closeButton { "Close" };
 };
 
 } // namespace deadbeat

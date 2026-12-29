@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Sample.h"
+#include "SoundShape.h"
 
 namespace deadbeat
 {
@@ -22,11 +22,17 @@ struct PadSettings
     bool reverse = false;
     bool cutsItself = true;          // a new hit stops this drum's last one, so they never overlap
     int cutGroup = 0;                // a hit also silences other drums in its group; 0 is none
+    SoundShape shape;                // everything else that can be done to it, which makes a new sound to play
 
     bool operator== (const PadSettings&) const = default;
 
     // Back to playing the whole sound, for when a different sample is put on the pad
     void resetTrim()                      { start = 0.0; end = 1.0; fadeMs = 0.0; reverse = false; }
+
+    bool isShaped() const                 { return ! shape.isPlain(); }
+    HitShape getHit() const               { return { start, end, pitch, fadeMs, reverse, shape }; }
+    PadSettings getRest() const;          // what's left to do to a sound that has been shaped already
+    bool sameHit (const PadSettings&) const;   // whether shaping it would come to the same thing
 };
 
 struct Kit

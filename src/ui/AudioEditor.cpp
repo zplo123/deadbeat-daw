@@ -4,7 +4,50 @@ namespace deadbeat
 {
 
 AudioEditor::AudioEditor()
+    : knobs ([]
+      {
+          using S = SoundShape;
+          using U = EffectParam::Unit;
+          constexpr auto semitones = (float) AudioFile::maxPitch, longest = (float) AudioFile::maxFade * 1000.0f;
+          std::vector<ShapeKnobs::Group> groups {
+              { "Pitch", { { pitch, { "pitch", "Pitch", -semitones, semitones, 0, 0, U::semitones } }, ShapeKnobs::shape (S::fine) } },
+              { "Volume", { { gain, { "gain", "Volume", AudioFile::minGainDb, AudioFile::maxGainDb, 0, 0, U::dB } }, { fadeIn, { "in", "Fade in", 0, longest, 0, 1000, U::ms } },
+                            { fadeOut, { "out", "Fade out", 0, longest, 0, 1000, U::ms } }, ShapeKnobs::shape (S::pan) } },
+              { "Filter", ShapeKnobs::shapes ({ S::filter, S::cutoff, S::reso }) },
+              { "Effects", ShapeKnobs::shapes ({ S::boost, S::tone, S::ring, S::ringFreq, S::room, S::roomSize, S::delay }) } };
+          return groups;
+      }()),
+      switches ({ { backwards, "Reverse" }, { SoundShape::normalize, "Normalize" }, { tape, "Tape" } })
 {
+    addAndMakeVisible (knobs);
+    addAndMakeVisible (switches);
+    knobs.onChange = [this] (int id, float v)
+    {
+        onEdit ([=] (AudioFile& a)
+        {
+            switch (id)
+            {
+                case pitch:    a.pitch = std::round (v * 10.0) / 10.0; break;
+                case gain:     a.gainDb = std::round (v * 10.0) / 10.0; break;
+                case fadeIn:   a.fadeIn = std::round (v) * 0.001; break;
+                case fadeOut:  a.fadeOut = std::round (v) * 0.001; break;
+                default:       a.shape[id] = v; break;
+            }
+        });
+    };
+    switches.onChange = [this] (int id, bool on)
+    {
+        if (id == backwards)
+            return onReverse();
+        onEdit ([=] (AudioFile& a)
+        {
+            if (id == tape)
+                a.tape = on;
+            else
+                a.shape[id] = on ? 1.0f : 0.0f;
+        });
+    };
+
     setTitle ("Audio editor");
     setUpButton (*this, deviceButton, "Choose your ASIO driver, inputs and buffer size", [this] { onAudioSettings(); });
     setUpButton (*this, recordButton, "Records your mic onto this track (R)", [this] { onRecord(); });
@@ -16,11 +59,11 @@ AudioEditor::AudioEditor()
     setUpButton (*this, doubleButton, "Plays it half as fast, at the same pitch", [this] { onStretch (sound.audio.stretch * 2.0); });
     setUpButton (*this, plainButton, "Takes the stretch off, so it plays at the speed it was recorded", [this] { onStretch (1.0); });
     recordButton.setTitle ("Record onto this track");
-    recordButton.setColour (juce::TextButton::buttonColourId, theme::blood);
+    theme::setLit (recordButton, true);
 
     mics.setTitle ("Microphone");
     mics.onChange = [this] { onMic (mics.getText()); };
-    sides.addItemList ({ "Both, as stereo", "Input 1 only, for one mic", "Input 2 only, for one mic" }, 1);
+    sides.addItemList ({ "Stereo", "Input 1", "Input 2" }, 1);
     sides.setTitle ("Inputs");
     sides.onChange = [this] { onSide (sides.getSelectedId() - 1); };
     use.addItemList ({ "Both sides", "Left only", "Right only" }, 1);
@@ -49,26 +92,12 @@ AudioEditor::AudioEditor()
         addAndMakeVisible (b);
     }
 
-    volume.setTitle ("Sound volume");
-    volume.setRange (AudioFile::minGainDb, AudioFile::maxGainDb, 0.5);
-    volume.setDoubleClickReturnValue (true, 0.0);
-    volume.setWantsKeyboardFocus (false);
-    volume.setColour (juce::Slider::thumbColourId, theme::bone);
-    volume.setColour (juce::Slider::trackColourId, theme::red);
-    volume.setColour (juce::Slider::backgroundColourId, theme::edge);
-    volume.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
-    volume.onValueChange = [this] { onEdit ([db = volume.getValue()] (AudioFile& a) { a.gainDb = db; }); };
-    addAndMakeVisible (volume);
-
     stretch.setTitle ("Stretch");
     stretch.setTooltip ("Makes it longer or shorter without changing its pitch. Double-click for its own length");
     stretch.setRange (0.25, 4.0);
     stretch.setSkewFactorFromMidPoint (1.0);
     stretch.setDoubleClickReturnValue (true, 1.0);
     stretch.setWantsKeyboardFocus (false);
-    stretch.setColour (juce::Slider::thumbColourId, theme::bone);
-    stretch.setColour (juce::Slider::trackColourId, theme::red);
-    stretch.setColour (juce::Slider::backgroundColourId, theme::edge);
     stretch.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + "%"; };
     stretch.onValueChange = [this] { onStretch (std::abs (stretch.getValue() - 1.0) < 0.015 ? 1.0 : stretch.getValue()); };
     addAndMakeVisible (stretch);
@@ -103,12 +132,13 @@ double AudioEditor::toSeconds (float x) const
 {
     const auto wave = getWave();
     const auto steps = sound.getLength (look.bpm) * juce::jlimit (0.0, 1.0, (double) ((x - wave.getX()) / wave.getWidth()));
-    return juce::jlimit (0.0, sound.audio.seconds, sound.audio.skip + sound.audio.toSeconds (steps, look.bpm));
+    const auto there = juce::jlimit (0.0, sound.audio.seconds, sound.audio.skip + sound.audio.toSeconds (steps, look.bpm));
+    return sound.audio.backwards ? sound.audio.seconds - there : there;      // noise is looked for before it's turned round
 }
 
 void AudioEditor::mouseDown (const juce::MouseEvent& e)
 {
-    picking = hasSound && picture.contains (e.getPosition()) && ! e.mods.isPopupMenu();
+    picking = ! mic && hasSound && picture.contains (e.getPosition()) && ! e.mods.isPopupMenu();
     if (picking)
         pickedFrom = pickedTo = toSeconds (e.position.x);
 }
@@ -140,8 +170,23 @@ void AudioEditor::mouseUp (const juce::MouseEvent&)
 
 juce::String AudioEditor::getCleanText() const
 {
-    return busy ? "Working on it..." : sound.audio.clean == 0.0 ? "Off. Turn the knob up, or drag over a part of the picture with only noise"
-         : juce::String (juce::roundToInt (sound.audio.clean * 100.0)) + (sound.audio.noiseTo > 0.0 ? "%, from the part you picked" : "%. Drag over only noise to improve it");
+    return busy ? juce::String ("Working on it...") : sound.audio.clean == 0.0 ? juce::String() : juce::String (juce::roundToInt (sound.audio.clean * 100.0)) + "%";
+}
+
+void AudioEditor::showMic (bool on)
+{
+    if (std::exchange (mic, on) == on)
+        return;
+    showParts();
+    repaint();
+}
+
+void AudioEditor::showParts()
+{
+    for (auto* c : std::initializer_list<juce::Component*> { &deviceButton, &recordButton, &mics, &sides, &hear, &countIn })
+        c->setVisible (mic);
+    for (auto* c : std::initializer_list<juce::Component*> { &showButton, &findButton, &use, &out, &lock, &clean, &amount, &stretch, &halfButton, &doubleButton, &plainButton, &revertButton, &knobs, &switches })
+        c->setVisible (! mic && hasSound);
 }
 
 void AudioEditor::setState (const State& s)
@@ -166,10 +211,19 @@ void AudioEditor::setSound (const Pattern* p, const ClipLook& l, const Channels&
 {
     channels = to;
     look = l;
-    hasSound = p != nullptr;
+    const auto had = std::exchange (hasSound, p != nullptr);
+    if (had != hasSound)
+        resized();
     sound = p != nullptr ? *p : Pattern();
-    for (auto* c : std::initializer_list<juce::Component*> { &showButton, &findButton, &use, &volume, &out, &lock, &clean, &amount, &stretch, &halfButton, &doubleButton, &plainButton, &revertButton })
-        c->setVisible (hasSound);
+    showParts();
+    knobs.show (sound.audio.shape);
+    knobs.set (pitch, (float) sound.audio.pitch);
+    knobs.set (gain, (float) sound.audio.gainDb);
+    knobs.set (fadeIn, (float) sound.audio.fadeIn * 1000.0f);
+    knobs.set (fadeOut, (float) sound.audio.fadeOut * 1000.0f);
+    switches.set (backwards, sound.audio.backwards);
+    switches.set (tape, sound.audio.tape);
+    switches.set (SoundShape::normalize, sound.audio.shape.isOn (SoundShape::normalize));
     lock.setToggleState (sound.audio.tempo > 0.0, juce::dontSendNotification);
     clean.setToggleState (sound.audio.clean > 0.0, juce::dontSendNotification);
     if (sound.audio.clean > 0.0)
@@ -177,10 +231,9 @@ void AudioEditor::setSound (const Pattern* p, const ClipLook& l, const Channels&
     amount.setValue (sound.audio.clean, juce::dontSendNotification);
     stretch.setValue (sound.audio.stretch, juce::dontSendNotification);
     plainButton.setEnabled (sound.audio.stretch != 1.0);
-    volume.setValue (sound.audio.gainDb, juce::dontSendNotification);
     use.setSelectedId (sound.audio.side + 1, juce::dontSendNotification);
     out.clear (juce::dontSendNotification);
-    out.addItem ("Its own track's", 1);
+    out.addItem ("This track", 1);
     auto chosen = 1;
     for (size_t i = 0; i < channels.size(); ++i)
     {
@@ -211,9 +264,10 @@ void AudioEditor::setLevel (float peak)
 void AudioEditor::resized()
 {
     auto area = getLocalBounds().reduced (14, 8);
-    auto left = area.removeFromLeft (juce::jmin (520, area.getWidth() * 45 / 100));
-    area.removeFromLeft (28);
+    const auto gapAfter = [] (juce::Rectangle<int>& row, int width) { auto part = row.removeFromLeft (width); row.removeFromLeft (8); return part; };
 
+    // Recording
+    auto left = area.withWidth (juce::jmin (620, area.getWidth()));
     auto row = left.removeFromTop (28);
     micLabel = row.removeFromLeft (64);
     deviceButton.setBounds (row.removeFromRight (getButtonWidth (deviceButton.getButtonText())));
@@ -235,24 +289,28 @@ void AudioEditor::resized()
     row.removeFromLeft (14);
     countIn.setBounds (row.removeFromLeft (180));
 
+    // The sound
     row = area.removeFromTop (28);
     bringInButton.setBounds (row.removeFromRight (getButtonWidth (bringInButton.getButtonText())));
     row.removeFromRight (6);
     revertButton.setBounds (row.removeFromRight (getButtonWidth (revertButton.getButtonText())));
     name = row.withTrimmedRight (10);
     area.removeFromTop (6);
-    row = area.removeFromBottom (28);
-    outLabel = row.removeFromLeft (140);
-    out.setBounds (row.removeFromLeft (juce::jmin (260, row.getWidth() - 150)));
-    lock.setBounds (row.removeFromRight (142));
-    area.removeFromBottom (6);
+    picture = hasSound ? area.removeFromTop (juce::jlimit (64, 92, area.getHeight() / 5)) : area;
+    area.removeFromTop (8);
+
     row = area.removeFromBottom (40);
-    clean.setBounds (row.removeFromLeft (140).withSizeKeepingCentre (140, 28));
+    clean.setBounds (row.removeFromLeft (136).withSizeKeepingCentre (136, 28));
     amount.setBounds (row.removeFromLeft (42));
-    cleanText = row.withTrimmedLeft (8);
+    cleanText = row.removeFromLeft (120).withTrimmedLeft (8);
+    lock.setBounds (row.removeFromRight (142).withSizeKeepingCentre (142, 28));
+    row.removeFromRight (16);
+    out.setBounds (row.removeFromRight (juce::jmin (220, row.getWidth() / 2)).withSizeKeepingCentre (juce::jmin (220, row.getWidth() / 2), 28));
+    outLabel = row.removeFromRight (104);
     area.removeFromBottom (4);
+
     row = area.removeFromBottom (28);
-    stretchLabel = row.removeFromLeft (140);
+    stretchLabel = row.removeFromLeft (110);
     for (auto* b : { &plainButton, &doubleButton, &halfButton })
     {
         b->setBounds (row.removeFromRight (getButtonWidth (b->getButtonText())));
@@ -260,22 +318,25 @@ void AudioEditor::resized()
     }
     stretch.setBounds (row);
     area.removeFromBottom (6);
-    row = area.removeFromBottom (30);
-    area.removeFromBottom (8);
-    picture = area;
-    volumeLabel = row.removeFromLeft (140);
+
+    row = area.removeFromBottom (28);
+    switches.setBounds (gapAfter (row, switches.getNeededWidth()));
+    use.setBounds (gapAfter (row, 120));
     findButton.setBounds (row.removeFromRight (getButtonWidth (findButton.getButtonText())));
     row.removeFromRight (6);
     showButton.setBounds (row.removeFromRight (getButtonWidth (showButton.getButtonText())));
-    row.removeFromRight (10);
-    use.setBounds (row.removeFromRight (120));
-    row.removeFromRight (10);
-    volume.setBounds (row);
+    area.removeFromBottom (8);
+    knobs.setBounds (area);
 }
 
 void AudioEditor::paint (juce::Graphics& g)
 {
-    g.setColour (theme::bone);
+    mic ? paintMic (g) : paintSound (g);
+}
+
+void AudioEditor::paintMic (juce::Graphics& g)
+{
+    g.setColour (theme::ink);
     g.setFont (theme::heading (18.0f));
     g.drawText ("Mic", micLabel, juce::Justification::centredLeft);
     g.drawText ("Inputs", sideLabel, juce::Justification::centredLeft);
@@ -283,33 +344,28 @@ void AudioEditor::paint (juce::Graphics& g)
     // Silence for a while usually means it's the wrong mic
     const auto loud = level >= 0.98f;
     g.setFont (theme::typed (13.5f));
-    g.drawFittedText (! state.hasInput ? "No mic is on. Pick one above." : loud ? "Too loud. Turn your mic down a little."
-                                       : quietFor > 120 ? "Nothing coming in. Say something, or pick another mic." : "Your mic is working.",
+    g.drawFittedText (! state.hasInput ? "No mic" : loud ? "Too loud" : quietFor > 120 ? "Silent" : "",
                       meterText, juce::Justification::centredLeft, 1, 0.8f);
-    g.drawFittedText (state.hear ? "You'll hear yourself about " + juce::String (state.delayMs, 1) + " ms late."
-                                       + (state.delayMs > 25.0 ? " Audio settings has a button to make it faster." : "")
-                                 : juce::String ("Use headphones for this, or it will howl."),
+    g.drawFittedText (state.hear ? juce::String (state.delayMs, 1) + " ms"
+                                 : juce::String ("Use headphones"),
                       hearText, juce::Justification::centredLeft, 2, 0.9f);
-    g.setColour (theme::ink);
-    g.fillRect (meter);
+    theme::drawWell (g, meter.toFloat(), 3.0f);
     const auto db = juce::Decibels::gainToDecibels (level, -60.0f);
-    g.setColour (loud ? theme::bone : theme::red);
-    g.fillRect (meter.withWidth (juce::roundToInt ((float) meter.getWidth() * juce::jlimit (0.0f, 1.0f, 1.0f + db / 60.0f))));
-    g.setColour (theme::edge);
-    g.drawRect (meter, 1);
+    g.setColour (loud ? theme::ink : theme::accent);
+    const auto lit = meter.toFloat().reduced (2.0f);
+    g.fillRoundedRectangle (lit.withWidth (lit.getWidth() * juce::jlimit (0.0f, 1.0f, 1.0f + db / 60.0f)), 1.5f);
+}
 
+void AudioEditor::paintSound (juce::Graphics& g)
+{
+    theme::drawWell (g, picture.toFloat());
     g.setColour (theme::ink);
-    g.fillRect (picture);
-    g.setColour (theme::edge);
-    g.drawRect (picture, 1);
-    g.setColour (theme::bone);
     g.setFont (theme::heading (20.0f));
     if (! hasSound)
-        return g.drawFittedText ("Nothing here yet. Press Record, or drop a sound file on this track.", picture.reduced (16), juce::Justification::centred, 2, 0.9f);
+        return g.drawFittedText ("Drop a sound here", picture.reduced (16), juce::Justification::centred, 2, 0.9f);
 
     g.drawFittedText (sound.name, name, juce::Justification::centredLeft, 1, 0.7f);
     g.setFont (theme::typed (14.0f));
-    g.drawText ("Volume " + juce::String (sound.audio.gainDb, 1) + " dB", volumeLabel, juce::Justification::centredLeft);
     g.drawText ("Stretch " + juce::String (juce::roundToInt (sound.audio.stretch * 100.0)) + "%", stretchLabel, juce::Justification::centredLeft);
     g.drawText ("Mixer channel", outLabel, juce::Justification::centredLeft);
     g.drawFittedText (getCleanText(), cleanText, juce::Justification::centredLeft, 1, 0.75f);
@@ -319,20 +375,22 @@ void AudioEditor::paint (juce::Graphics& g)
     g.reduceClipRegion (picture.reduced (1));
 
     // Where the noise was learned from
-    const auto from = picking ? juce::jmin (pickedFrom, pickedTo) : sound.audio.noiseFrom, to = picking ? juce::jmax (pickedFrom, pickedTo) : sound.audio.noiseTo;
+    auto from = picking ? juce::jmin (pickedFrom, pickedTo) : sound.audio.noiseFrom, to = picking ? juce::jmax (pickedFrom, pickedTo) : sound.audio.noiseTo;
+    if (sound.audio.backwards)
+        from = sound.audio.seconds - std::exchange (to, sound.audio.seconds - from);
     const auto wave = getWave();
     if (to > from)
     {
         const auto perSecond = wave.getWidth() / (sound.getLength (look.bpm) * sound.audio.toSeconds (1.0, look.bpm));
         const auto part = juce::Rectangle<double> (wave.getX() + (from - sound.audio.skip) * perSecond, picture.getY(), (to - from) * perSecond, picture.getHeight()).toFloat();
-        g.setColour (theme::bone.withAlpha (0.18f));
+        g.setColour (theme::accent.withAlpha (0.25f));
         g.fillRect (part);
-        g.setColour (theme::bone);
+        g.setColour (theme::accent);
         g.drawRect (part, 1.0f);
         g.setFont (theme::typed (12.0f));
         g.drawText ("Noise", part.reduced (4.0f, 2.0f), juce::Justification::topLeft, false);
     }
-    drawPattern (g, wave, sound, juce::jmax (1, sound.getLength (look.bpm)), theme::redText, 0, look);
+    drawPattern (g, wave, sound, juce::jmax (1, sound.getLength (look.bpm)), theme::ink, 0, look);
 }
 
 } // namespace deadbeat

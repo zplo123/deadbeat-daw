@@ -2,6 +2,7 @@
 
 #include "SynthPatch.h"
 #include "Wavetables.h"
+#include "Comb.h"
 #include <atomic>
 #include <emmintrin.h>
 #include <memory>
@@ -72,6 +73,7 @@ public:
     void releaseKeys();
     void releaseKey (int pitch);
     void silence();                                                  // at once, without dying down
+    float getNote() const                                            { return lastNote; }      // the newest one, wherever it's slid or bent to. -1 before any.
     bool isBusy() const;                                             // whether render() would make a sound
     void rest (int numSamples, double bpm);                          // instead of render(), when it isn't
 
@@ -112,6 +114,18 @@ private:
         __m128 halving[3][2];                                        // memories for coming back down from double rate
     };
 
+    // An oscillator playing a graintable. Each cycle of the note lets go another short piece of the sound, which plays at its own
+    // speed, so the pitch, the tone and how fast it moves through the table have nothing to do with each other.
+    struct Grain { float time, length, volume, blend; int frame; };          // time and length are in cycles of the table
+    struct GrainState
+    {
+        static constexpr int most = 10;
+        std::array<std::array<Grain, most>, maxUnison> grains;
+        std::array<int, maxUnison> count {};
+        float moved = 0.0f;                                          // how far through the table it's gone, there and back being 2
+        bool running = false;
+    };
+
     struct alignas (16) FilterState
     {
         struct Stage { __m128 z1, z2, a1, a2, a3, band; };           // memories, then settings, with left and right side by side
@@ -136,18 +150,22 @@ private:
         std::array<WaveState, numWaves> waves;
         std::array<FilterState, param::numFilters> filters;
         std::array<float, 4> noise;                                  // memories for the noise's own filters
-        std::array<std::vector<float>, param::numFilters> combs;
+        std::array<std::vector<float>, param::numFilters> combs;     // for the old kind
+        std::array<Comb, param::numFilters> tuned;
+        std::array<GrainState, param::numOscs> grains;
     };
 
     Voice& findVoice();
     void play (const Note&);
     void begin (Voice&, bool fresh);
     void letGo (Voice&);
+    static void clearComb (Voice&, size_t filter);
     void endNote (size_t index);
     void advance (Voice&, int numSamples, double bpm);
     void work (Voice&);
     void renderVoice (Voice&, float* left, float* right, int numSamples, double bpm);
     void renderWave (Voice&, int index, const Wavetable&, int warp, float level, float& lastLevel, Stereo* const* outs, int numOuts, int numSamples);
+    void renderGrains (Voice&, int index, const Wavetable&, float level, float& lastLevel, Stereo* const* outs, int numOuts, int numSamples);
     void renderNoise (Voice&, Stereo& out, int numSamples);
     void renderFilter (Voice&, int index, Stereo& in, Stereo& out, int numSamples);
     void report();
@@ -158,7 +176,7 @@ private:
     SynthPlanPtr plan;
     std::array<float, param::count> values {};                       // the plan's, but gliding when a knob is turned
     std::array<float, param::count> moved = [] { std::array<float, param::count> none; none.fill (-1.0f); return none; }();
-    float handWheel = -1.0f, wheelBend = 0.0f;
+    float handWheel = -1.0f, wheelBend = 0.0f, lastNote = -1.0f;
     std::vector<Voice> voices;
     std::array<Note, 64> notes;                                      // those still held, oldest first
     size_t numNotes = 0;

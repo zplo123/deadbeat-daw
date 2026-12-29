@@ -1,5 +1,6 @@
 // Clicks, drags and types in the real window, off screen, then checks what a save would write.
 // With --pictures "folder" it also saves a picture of every screen.
+#include "engine/DrumPatterns.h"
 #include "ui/MainComponent.h"
 #include <iostream>
 
@@ -13,16 +14,19 @@ struct Window
 {
     juce::TemporaryFile settingsFile { ".settings" }, projectFile { ".deadbeat" };
     juce::PropertiesFile settings { settingsFile.getFile(), {} };
-    juce::File patches = juce::File::createTempFile ("patches"), tables = juce::File::createTempFile ("tables");
+    juce::File patches = juce::File::createTempFile ("patches"), tables = juce::File::createTempFile ("tables"), chains = juce::File::createTempFile ("chains");
     std::unique_ptr<MainComponent> main;
+    juce::StringArray pages;                                // the web pages it asked for
 
     explicit Window (const Project& project, const juce::File& samples = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("deadbeat-no-samples"))
     {
         settings.setValue ("sampleFolder", samples.getFullPathName());
         settings.setValue ("patchFolder", patches.getFullPathName());
         settings.setValue ("wavetableFolder", tables.getFullPathName());
+        settings.setValue ("mixerPresetFolder", chains.getFullPathName());
         main = std::make_unique<MainComponent> (settings, false);
         main->onTitleChange = [] (const juce::String&) {};
+        main->onWebPage = [this] (const juce::URL& page) { pages.add (page.toString (true)); };     // and never a real browser
         project.save (projectFile.getFile());
         main->openFile (projectFile.getFile());
         wait();
@@ -33,6 +37,7 @@ struct Window
         key ('s', juce::ModifierKeys::commandModifier);   // so it never asks about unsaved changes
         main = nullptr;
         tables.deleteRecursively();
+        chains.deleteRecursively();
         patches.deleteRecursively();                        // a folder made just for this window
     }
 
@@ -112,6 +117,14 @@ struct Window
         wait();
     }
 
+    // Puts an effect on the chosen mixer track
+    void addEffect (const juce::String& name)
+    {
+        if (! has ("Effects to add"))
+            press ("Add mixer effect");
+        click (name);
+    }
+
     bool has (const juce::String& title)    { return find (*main, [&] (juce::Component& c) { return c.getTitle() == title; }) != nullptr; }
     void press (const juce::String& title)  { auto& b = dynamic_cast<juce::Button&> (titled (title)); if (b.isEnabled()) b.onClick(); wait(); }
     PopWindow& window (const juce::String& name)    { return dynamic_cast<PopWindow&> (titled (name + " window")); }
@@ -131,16 +144,80 @@ struct Window
 
     void click (juce::Component& c, juce::Point<float> at, int modifiers = juce::ModifierKeys::leftButtonModifier)    { drag (c, at, at, modifiers); }
 
-    void picture (const juce::String& name)
+    // Every button on screen that's too small to hit easily, or whose words don't fit
+    static void checkSizes (juce::Component& in, juce::StringArray& found)
     {
+        for (auto* child : in.getChildren())
+            if (child->isVisible() && child->getWidth() > 0 && child->getHeight() > 0)
+            {
+                if (auto* b = dynamic_cast<juce::Button*> (child); b != nullptr && ! b->getTitle().startsWith ("Step"))
+                {
+                    const auto name = (b->getTitle() + " | " + b->getButtonText() + " " + juce::String (b->getWidth()) + "x" + juce::String (b->getHeight()));
+                    if (juce::jmin (b->getWidth(), b->getHeight()) < 26)
+                        found.addIfNotAlreadyThere ("SMALL " + name);
+                    if (auto* t = dynamic_cast<juce::TextButton*> (b); t != nullptr && t->getButtonText().length() > 3 && t->getProperties()["icon"].toString().isEmpty())
+                        if (juce::GlyphArrangement::getStringWidth (theme::heading (juce::jmin (21.0f, (float) t->getHeight() * 0.62f)), t->getButtonText()) > (float) t->getWidth() - 8.0f)
+                            found.addIfNotAlreadyThere ("TIGHT " + name);
+                }
+                checkSizes (*child, found);
+            }
+    }
+    static inline juce::StringArray sizes;
+
+    void picture (const juce::String& name, bool atOnce = false)
+    {
+        checkSizes (*main, sizes);
         if (pictures == juce::File())
             return;
-        wait();
+        if (! atOnce)
+            wait();
         const auto file = pictures.getChildFile (name + ".png");
         file.deleteFile();
         juce::FileOutputStream out (file);
         juce::PNGImageFormat().writeImageToStream (main->createComponentSnapshot (main->getLocalBounds()), out);
     }
+};
+
+// Notes which parts of a window would be drawn again, and draws them
+struct Redraws final : juce::CachedComponentImage
+{
+    explicit Redraws (juce::Component& c) : of (c), image (juce::Image::RGB, c.getWidth() * 5 / 4, c.getHeight() * 5 / 4, true, juce::SoftwareImageType())
+    {
+        c.setVisible (true);                               // nothing's drawn again in one that isn't
+        c.setCachedComponentImage (this);
+        dirty.clear();
+    }
+
+    void paint (juce::Graphics&) override {}
+    bool invalidateAll() override                          { dirty = of.getLocalBounds(); return true; }
+    bool invalidate (const juce::Rectangle<int>& r) override    { dirty.add (r); return true; }
+    void releaseResources() override {}
+
+    double getArea() const
+    {
+        auto area = 0.0;
+        for (const auto& r : dirty)
+            area += (double) r.getWidth() * r.getHeight();
+        return area / ((double) of.getWidth() * of.getHeight());
+    }
+
+    void draw()
+    {
+        // In whole pixels first and then scaled, as a real window does
+        juce::RectangleList<int> pixels;
+        for (const auto& r : dirty)
+            pixels.add ((r.toFloat() * 1.25f).getSmallestIntegerContainer());
+        juce::Graphics g (image);
+        if (! g.reduceClipRegion (pixels))
+            return dirty.clear();
+        g.addTransform (juce::AffineTransform::scale (1.25f));
+        of.paintEntireComponent (g, true);
+        dirty.clear();
+    }
+
+    juce::Component& of;
+    juce::Image image;
+    juce::RectangleList<int> dirty;
 };
 
 struct UiTests final : juce::UnitTest
@@ -168,7 +245,7 @@ struct UiTests final : juce::UnitTest
         juce::Component& line;
         juce::Point<float> at (double bar, double lane) const
         {
-            const auto lanes = line.getLocalBounds().withTrimmedRight (14).withTrimmedBottom (14).withTrimmedTop (44).withTrimmedLeft (212).toFloat();
+            const auto lanes = line.getLocalBounds().withTrimmedRight (14).withTrimmedBottom (14).withTrimmedTop (44).withTrimmedLeft (240).toFloat();
             return { lanes.getX() + (float) (bar / 32.0) * lanes.getWidth(), lanes.getY() + (float) (lane + 0.5) * 52.0f };
         }
         juce::Point<float> section (double bar) const    { return { at (bar, 0).x, 12.0f }; }
@@ -212,6 +289,8 @@ struct UiTests final : juce::UnitTest
         return all.joinIntoString (" ");
     }
 
+    static juce::String before (Window& w, int row)    { return w.saved().song.tracks[(size_t) row].name; }
+
     static juce::String clips (const Project& p)
     {
         juce::StringArray all;
@@ -224,11 +303,14 @@ struct UiTests final : juce::UnitTest
         return all.joinIntoString (", ");
     }
 
-    // --part 1/3 runs a third of the groups, so the rest can run at the same time
+    // --part 1/3 runs a third of the groups, so the rest can run at the same time. --only mixer,tip runs the ones with those words in their names.
     int part = 0, numParts = 1, numGroups = 0;
+    juce::StringArray only;
     bool group (const juce::String& title)
     {
         if (numGroups++ % numParts != part)
+            return false;
+        if (! only.isEmpty() && std::none_of (only.begin(), only.end(), [&] (const juce::String& word) { return title.containsIgnoreCase (word); }))
             return false;
         beginTest (title);
         return true;
@@ -436,6 +518,46 @@ struct UiTests final : juce::UnitTest
             }
             expect (! on (p, 3).notes.empty() && std::all_of (on (p, 3).notes.begin(), on (p, 3).notes.end(), [] (const Note& n) { return n.by == By::melody; }));
 
+            // Asking for other chords brings the bassline and melody along, all in one undo
+            const auto fitsNow = [&]
+            {
+                const auto song = w.saved();
+                std::vector<Note> now;
+                std::copy_if (on (song, 1).notes.begin(), on (song, 1).notes.end(), std::back_inserter (now), [] (const Note& n) { return n.by == By::chords; });
+                auto right = true;
+                for (const auto& c : writer.findChords (now, 64))
+                    for (const auto row : { 2, 3 })
+                        for (const auto& n : on (song, row).notes)
+                            right = right && (n.start != c.start || writer.isInChord (n.pitch, c.degree));
+                return right;
+            };
+            w.press ("Edit Synth 1");
+            const auto bassBefore = by (2, By::bass), tuneBefore = by (3, By::melody);
+            for (int i = 0; i < 4; ++i)
+            {
+                w.press ("Write chords");
+                expect (fitsNow());
+                expect (by (2, By::bass).size() == bassBefore.size() && by (3, By::melody).size() == tuneBefore.size());
+            }
+            for (int i = 0; i < 4; ++i)
+                w.key ('z', ctrl);
+            expect (by (1, By::chords) == chords && by (2, By::bass) == bassBefore && by (3, By::melody) == tuneBefore);
+
+            // A new key moves all of them, and the top bar and the mixer say so
+            w.main->changeKey (4, true);
+            w.wait();
+            expectEquals (w.titled ("Project key").getDescription(), juce::String ("E minor"));
+            for (const auto row : { 1, 2, 3 })
+                for (const auto now = w.saved(); const auto& n : on (now, row).notes)
+                    expect (w.saved().song.isInKey (n.pitch));
+            const auto movedBass = by (2, By::bass);
+            expect (movedBass.size() == bassBefore.size() && movedBass[0][1] == bassBefore[0][1] + 4);
+            w.picture ("key-changed");
+            w.key ('z', ctrl);
+            expect (by (2, By::bass) == bassBefore && w.titled ("Project key").getDescription() == "C minor");
+            w.click (w.titled ("Project key"), { 20.0f, 20.0f });            // it opens a menu
+            juce::PopupMenu::dismissAllActiveMenus();
+
             // Another button in the same clip clears what the last one wrote, and never the user's own notes
             w.press ("Edit Synth 1");
             w.press ("Write melody");
@@ -618,11 +740,12 @@ struct UiTests final : juce::UnitTest
                 return index < (int) all.size() ? all[(size_t) index] : Clip();
             };
 
-            w.press ("Snap to steps");
+            const auto snapTo = [&] (int which) { dynamic_cast<juce::ComboBox&> (w.titled ("Snap")).setSelectedId (which, juce::sendNotificationSync); w.wait(); };
+            snapTo (2);
             w.drag (list.line, list.at (2.1, row), list.at (2.6, row));
             w.drag (list.line, list.at (3.9, row), list.at (3.4, row));
             expect (clip().start == 40 && clip().offset == 8 && clip().length == 16, juce::String (clip().start) + "/" + juce::String (clip().offset) + "+" + juce::String (clip().length));
-            w.press ("No snap");
+            snapTo (1);
             w.drag (list.line, list.at (3.4, row), list.at (3.33, row));
             expect (clip().trimEnd > 0.0 && clip().trimEnd < 1.0);
             w.key ('z', ctrl);
@@ -630,7 +753,7 @@ struct UiTests final : juce::UnitTest
             w.key ('z', ctrl);
             expect (clip().start == 32 && clip().length == 32);
 
-            w.press ("Snap to bars");
+            snapTo (4);
             w.press ("Drag ends to stretch");
             w.drag (list.line, list.at (3.9, row), list.at (4.9, row));
             expect (clip().length == 48 && std::abs (on (w.saved(), row).audio.stretch - 1.5) < 0.001, juce::String (on (w.saved(), row).audio.stretch));
@@ -778,21 +901,457 @@ struct UiTests final : juce::UnitTest
             dynamic_cast<juce::Button&> (w.button ("Auto-tune")).onClick();
             w.wait();
             w.picture ("auto-tune");
+            expect (w.has ("Tune") && w.has ("Speed"));
+
+            // Every knob of these is there, and none lies over another
+            for (const auto type : { EffectType::ott, EffectType::altarBoy })
+            {
+                const auto& info = EffectInfo::get (type);
+                w.addEffect (info.name);
+                std::vector<juce::Component*> knobs;
+                for (const auto& p : info.params)
+                    if (auto* knob = Window::find (w.window ("Mixer"), [&] (juce::Component& c) { return dynamic_cast<ParamSlider*> (&c) != nullptr && c.getTitle() == p.label; }))
+                        knobs.push_back (knob);
+                expectEquals ((int) knobs.size(), (int) info.params.size() - (type == EffectType::altarBoy ? 1 : 0));     // its Link is a button
+                for (size_t i = 0; i < knobs.size(); ++i)
+                {
+                    expect (knobs[i]->getWidth() >= 30 && knobs[i]->getHeight() >= (dynamic_cast<ParamSlider*> (knobs[i])->isSwitch() ? 40 : 55), knobs[i]->getTitle() + " " + knobs[i]->getBounds().toString());
+                    for (size_t j = 0; j < i; ++j)
+                        expect (! knobs[i]->getBounds().intersects (knobs[j]->getBounds()));
+                }
+                w.picture (info.key);
+
+                // On and off is a switch: one click each way, and a drag does no more than that
+                const auto on = [&] (const char* label)
+                {
+                    const auto e = w.saved().mixer.tracks[tracks::firstSynth].effects.back();
+                    for (size_t i = 0; i < info.params.size(); ++i)
+                        if (juce::String (info.params[i].label) == label)
+                            return e.values[i];
+                    return -1.0f;
+                };
+                if (type == EffectType::altarBoy)
+                {
+                    // Linked, pitch and formant move together, either one leading, and stay put when unlinked
+                    const auto knob = [&] (const char* name) -> ParamSlider& { return dynamic_cast<ParamSlider&> (*Window::find (w.window ("Mixer"), [&] (juce::Component& c) { return dynamic_cast<ParamSlider*> (&c) != nullptr && c.getTitle() == name; })); };
+                    const auto turn = [&] (const char* name, double to) { knob (name).setValue (to, juce::sendNotificationSync); w.wait(); };
+                    turn ("Pitch", -5.0);
+                    expectWithinAbsoluteError (knob ("Formant").getValue(), 0.0, 1.0e-4, "not linked");
+                    w.press ("Link pitch and formant");
+                    expectEquals (on ("Link"), 1.0f);
+                    expectWithinAbsoluteError (knob ("Formant").getValue(), -5.0, 1.0e-4);
+                    turn ("Pitch", -7.0);
+                    expectWithinAbsoluteError (knob ("Formant").getValue(), -7.0, 1.0e-4);
+                    turn ("Formant", 3.0);
+                    expectWithinAbsoluteError (knob ("Pitch").getValue(), 3.0, 1.0e-4);
+                    w.picture ("linked");
+                    w.press ("Link pitch and formant");
+                    turn ("Pitch", 0.0);
+                    expect (on ("Link") == 0.0f && std::abs (on ("Formant") - 3.0f) < 1.0e-4f);
+                }
+                const auto* label = type == EffectType::ott ? "Up L" : "Mode";
+                if (type == EffectType::ott)
+                {
+                auto& choice = *Window::find (w.window ("Mixer"), [&] (juce::Component& c) { return dynamic_cast<ParamSlider*> (&c) != nullptr && c.getTitle() == label; });
+                const auto was = on (label);
+                w.click (choice, { 20.0f, 20.0f });
+                expectEquals (on (label), 1.0f - was);
+                w.click (choice, { 20.0f, 20.0f });
+                expectEquals (on (label), was);
+                w.drag (choice, { 20.0f, 20.0f }, { 20.0f, -60.0f });
+                expectEquals (on (label), 1.0f - was);
+                }
+                if (type == EffectType::altarBoy)
+                {
+                    auto& mode = *Window::find (w.window ("Mixer"), [&] (juce::Component& c) { return dynamic_cast<ParamSlider*> (&c) != nullptr && c.getTitle() == "Mode"; });
+                    for (const auto expected : { 1.0f, 2.0f, 0.0f })
+                    {
+                        w.click (mode, { 20.0f, 20.0f });
+                        expectEquals (on ("Mode"), expected);
+                    }
+                }
+            }
             const auto p = w.saved();
             const auto& effects = p.mixer.tracks[tracks::firstSynth].effects;
-            expect (effects.size() == 1 && effects[0].type == EffectType::autoTune && effects[0].values[0] == 100.0f && effects[0].values[1] == 100.0f && effects[0].values[2] == 0.0f);
-            expect (w.has ("Tune") && w.has ("Speed"));
+            expect (effects.size() == 3 && effects[0].type == EffectType::autoTune && effects[0].values[0] == 100.0f && effects[0].values[1] == 100.0f && effects[0].values[2] == 0.0f);
+        }
+
+        if (group ("Mixer presets: saved, never over one another, and put on another track"))
+        {
+            Window w { basic() };
+            w.show ("Mixer");
+            w.click ("Synth 1");
+            expect (! w.titled ("Save mixer preset").isEnabled(), "nothing to save yet");
+            w.addEffect ("Reverb");
+            w.addEffect ("Tilt EQ");
+            for (int i = 0; i < 2; ++i)
+            {
+                w.press ("Save mixer preset");
+                auto& name = dynamic_cast<juce::TextEditor&> (w.titled ("Name"));
+                name.setText ("Vocal chain");
+                name.onReturnKey();
+                w.wait();
+            }
+            const ChainShelf shelf (w.chains);
+            expectEquals (shelf.getNames().joinIntoString (", "), juce::String ("Vocal chain, Vocal chain 2"));
+            const auto chain = shelf.load ("Vocal chain");
+            expect (chain && chain->size() == 2 && ! shelf.load ("nothing"));
+
+            w.click ("Master");
+            w.press ("Mixer presets");
+            if (auto* menu = juce::Component::getCurrentlyModalComponent())
+            {
+                menu->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+                menu->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+            }
+            else
+                expect (false, "no menu");
+            w.wait (200);
+            const auto p = w.saved();
+            const auto& there = p.mixer.tracks[tracks::master].effects;
+            const auto& here = p.mixer.tracks[tracks::firstSynth].effects;
+            expect (there.size() == here.size() && there.size() == 2 && there[0].type == here[0].type && there[1].type == here[1].type && there[0].id != here[0].id);
+            w.key ('z', ctrl);
+            expect (w.saved().mixer.tracks[tracks::master].effects.size() != 2 || w.saved().mixer.tracks[tracks::master].effects[0].id != there[0].id, "undone in one go");
+        }
+
+        if (group ("Every effect shows its picture, and its knobs fit"))
+        {
+            Window w { basic() };
+            w.show ("Mixer");
+            w.click ("Synth 1");
+            for (const auto& each : EffectGroup::all())
+                for (const auto type : each.types)
+                {
+                    const auto& info = EffectInfo::get (type);
+                    expect (type != EffectType::multiband);
+                    w.addEffect (info.name);
+                    auto* found = Window::find (w.window ("Mixer"), [] (juce::Component& c) { return dynamic_cast<EffectView*> (&c) != nullptr; });
+                    expect ((found != nullptr) == EffectPicture::exists (type), info.name);
+                    if (found != nullptr)
+                    {
+                        auto& view = dynamic_cast<EffectView&> (*found);
+                        for (int i = 0; i < 100 && ! view.isReady(); ++i)
+                            w.wait (30);
+                        expect (view.isReady() && view.getHeight() >= 40 && view.getWidth() > 300, juce::String (info.name) + " " + view.getBounds().toString());
+                        for (auto* sibling : view.getParentComponent()->getChildren())
+                            expect (sibling == &view || ! sibling->isVisible() || ! sibling->getBounds().intersects (view.getBounds()), juce::String (info.name) + ": " + sibling->getTitle());
+                        w.picture ("effect-" + juce::String (info.key));
+                        if (type == EffectType::tilt)
+                        {
+                            const auto middle = view.getLocalBounds().toFloat().getCentre();
+                            w.drag (view, middle, middle.translated (60.0f, -20.0f));
+                            const auto e = w.saved().mixer.tracks[tracks::firstSynth].effects.back();
+                            expect (e.values != EffectSettings (type).values, "dragged by its picture");
+                        }
+                    }
+                    else
+                        w.picture ("effect-" + juce::String (info.key));
+                    if (MixerView::getWindow (type) >= 0)
+                        w.show ("Mixer");                 // its own window opened over it
+                    w.press ("Remove effect");
+                }
+        }
+
+        if (group ("The Dynamic EQ: bands dragged, added, switched and undone, in its own window"))
+        {
+            Window w { basic() };
+            w.show ("Mixer");
+            w.click ("Synth 1");
+            w.addEffect ("Dynamic EQ");
+            expect (w.isOnTop ("Dynamic EQ"));
+            const auto now = [&] { return w.saved().mixer.tracks[tracks::firstSynth].effects.back(); };
+            const auto get = [&] (int p) { return now().values[(size_t) p]; };
+            auto& plot = dynamic_cast<EqPlot&> (w.titled ("Dynamic EQ curve"));
+            expect (plot.getWidth() > 700 && plot.getHeight() > 160, plot.getBounds().toString());
+            const auto from = plot.getPoint (1);
+            w.drag (plot, from, from.translated (60.0f, -40.0f));
+            expect (get (dyn::band (1, dyn::gain)) > 3.0f && get (dyn::band (1, dyn::freq)) > 450.0f, juce::String (get (dyn::band (1, dyn::gain))));
+            w.key ('z', ctrl);
+            expect (get (dyn::band (1, dyn::gain)) == 0.0f, "one undo for the whole drag");
+
+            const juce::Point<float> empty { (float) plot.getWidth() * 0.62f, (float) plot.getHeight() * 0.3f };
+            w.drag (plot, empty, empty, left, 2);
+            expect (get (dyn::band (4, dyn::on)) == 1.0f && get (dyn::band (4, dyn::gain)) > 5.0f, "a double click adds one");
+            w.drag (plot, plot.getPoint (4), plot.getPoint (4), left, 2);
+            expect (get (dyn::band (4, dyn::on)) == 0.0f, "and takes it away");
+
+            w.press ("Band 2");
+            w.click ("Dynamics");
+            expect (get (dyn::band (1, dyn::moves)) == 1.0f && w.has ("Band 2 threshold"));
+            w.press ("Moves when");
+            expect (get (dyn::band (1, dyn::when)) == 1.0f);
+            w.click ("Solo");
+            expect (get (dyn::listen) == 2.0f);
+            w.click ("Solo");
+            w.click ("Low cut");
+            w.click ("On");
+            expect (get (dyn::lowCut) == 40.0f && EqPlot::isOn (now().values, EqPlot::low));
+            w.click ("Whole");
+            w.click ("On");
+            expect (get (dyn::wide) == 1.0f && w.has ("Whole threshold"));
+            w.click ("Linear phase");
+            w.click ("Match loudness");
+            expect (get (dyn::linear) == 1.0f && get (dyn::match) == 1.0f);
+
+            // With sound going through it, moving some bands
+            auto e = now();
+            e.values[(size_t) dyn::band (1, dyn::gain)] = 6.0f;
+            e.values[(size_t) dyn::band (2, dyn::gain)] = -5.0f;
+            auto scope = std::make_unique<SoundScope>();
+            juce::Random random (3);
+            std::vector<float> in (32768), out (32768);
+            for (size_t i = 0; i < in.size(); ++i)
+            {
+                in[i] = 0.1f * (random.nextFloat() - 0.5f) + 0.2f * std::sin ((float) i * 0.01f);
+                out[i] = in[i] * 0.6f;
+            }
+            scope->write (in.data(), out.data(), (int) in.size());
+            scope->moved[1] = -4.0f;
+            plot.show (e.values, 1);
+            plot.show (scope.get());
+            w.picture ("dynamic-eq");
+            for (auto* child : plot.getParentComponent()->getChildren())
+                for (auto* other : plot.getParentComponent()->getChildren())
+                    expect (child == other || ! child->isVisible() || ! other->isVisible() || ! child->getBounds().intersects (other->getBounds()), child->getTitle() + " over " + other->getTitle());
+            w.show ("Mixer");
+            w.press ("Remove effect");
+            expect (! w.isOpen ("Dynamic EQ"));
+        }
+
+        if (group ("Both meters, in windows of their own"))
+        {
+            Window w { basic() };
+            w.show ("Mixer");
+            w.click ("Master");
+            w.addEffect ("Loudness Meter");
+            expect (w.isOnTop ("Loudness Meter"));
+            const auto last = [&] { return w.saved().mixer.tracks[tracks::master].effects.back(); };
+            auto scope = std::make_shared<LoudnessScope>();
+            juce::Random random (5);
+            for (size_t i = 0; i < 700; ++i)
+            {
+                const auto level = -16.0f + 6.0f * (float) std::sin ((double) i * 0.02);
+                scope->history[i].shortTerm = level;
+                scope->history[i].momentary = level + 3.0f * random.nextFloat();
+                scope->history[i].peak = level + 13.0f;
+                ++scope->spread[(size_t) ((level + 70.0f) * 10.0f)];
+            }
+            scope->count = 700;
+            scope->set ({ -13.2f, -14.1f, -12.8f, 6.4f, -0.4f, -0.4f, -9.1f, -10.0f, -0.4f });
+            auto* found = Window::find (*w.main, [] (juce::Component& c) { return dynamic_cast<LoudnessView*> (&c) != nullptr; });
+            expect (found != nullptr);
+            if (found != nullptr)
+            {
+                // The mixer gives it back its own at the next tick
+                dynamic_cast<LoudnessView&> (*found).update (scope);
+                w.picture ("loudness", true);
+                dynamic_cast<LoudnessView&> (*found).update (scope);
+                w.press ("Reset loudness");
+                expect (scope->wantsReset.load());
+            }
+            w.click ("Restart on play");
+            expect (last().values[loud::restart] == 0.0f);
+
+            w.show ("Mixer");
+            w.addEffect ("Tonal Balance");
+            expect (w.isOnTop ("Tonal Balance") && w.isOpen ("Loudness Meter"), "both at once");
+            found = Window::find (*w.main, [] (juce::Component& c) { return dynamic_cast<TonalView*> (&c) != nullptr; });
+            expect (found != nullptr);
+            if (found != nullptr)
+            {
+                auto& view = dynamic_cast<TonalView&> (*found);
+                auto sound = std::make_unique<SoundScope>();
+                view.update (sound.get());
+                auto slow = 0.0f;
+                std::vector<float> mix (8192);
+                for (int turn = 0; turn < 20; ++turn)
+                {
+                    for (auto& x : mix)
+                    {
+                        slow += 0.02f * (random.nextFloat() - 0.5f - slow);
+                        x = 1.5f * slow + 0.02f * (random.nextFloat() - 0.5f);
+                    }
+                    sound->write (mix.data(), mix.data(), (int) mix.size());
+                    view.update (sound.get());
+                }
+                w.picture ("tonal-broad");
+                w.click ("Fine");
+                expect (last().values[tonal::view] == 1.0f);
+                w.picture ("tonal-fine");
+                w.press ("Solo High mid");
+                expect (last().values[tonal::listen] == 3.0f);
+                w.press ("Solo High mid");
+                expect (last().values[tonal::listen] == 0.0f);
+            }
+        }
+
+        if (group ("A synth's own effects: added, turned, moved, switched off, undone and saved"))
+        {
+            Window w { Project::fresh() };
+            w.show ("Editor");
+            w.click (w.titled ("Edit Synth 1"), { 20, 8 });
+            w.click ("Sound");
+            w.click ("Effects");
+            const auto now = [&] { return w.saved().synths[0]; };
+            auto& page = dynamic_cast<SynthEffects&> (w.titled ("Synth effects"));
+            expect (page.isVisible());
+            const EffectSettings comb (EffectType::comb), dirt (EffectType::distortion), eq (EffectType::dynamicEq);
+            page.onEdit ([&] (SynthPatch& p) { p.effects = { comb, dirt, eq }; });
+            w.wait();
+            expect (now().effects.size() == 3 && w.has ("Comb Filter 1") && w.has ("Dynamic EQ 3"));
+            w.drag (w.titled ("Ring 1"), { 28, 20 }, { 28, -200 });
+            expect (now().effects[0].values[2] == 100.0f, juce::String (now().effects[0].values[2]));
+            w.picture ("synth-effects");
+            auto& row = w.titled ("Comb Filter 1");
+            w.drag (row, { 90, 10 }, { 90, 10.0f + (float) (row.getHeight() + 4) });
+            expect (now().effects[0].type == EffectType::distortion && now().effects[1].type == EffectType::comb, "dragged down one");
+            w.click (w.titled ("Dynamic EQ 3"), { 90, 10 });
+            expect (w.has ("Dynamic EQ curve"));
+            w.picture ("synth-effects-eq");
+            dynamic_cast<juce::Button&> (w.titled ("Distortion 1 on")).onClick();
+            w.wait();
+            expect (! now().effects[0].on && now().effects[1].on);
+            w.press ("Every effect on");
+            expect (! now().effectsOn);
+            const auto played = w.saved().getPlayedMixer().tracks[tracks::firstSynth].effects;
+            expect (played.size() == 3 && std::none_of (played.begin(), played.end(), [] (const EffectSettings& e) { return e.on; }));
+            w.press ("Remove synth effect");
+            expect (now().effects.size() == 2);
+            w.key ('z', ctrl);
+            expect (now().effects.size() == 3);
+            w.click ("Effects");
+            expect (! page.isVisible());
+        }
+
+        if (group ("Typing what you want: it's done, undone in one go, asked about or pointed out"))
+        {
+            Window w { Project::fresh() };
+            const auto type = [&] (const char* text)
+            {
+                auto& box = dynamic_cast<juce::TextEditor&> (w.titled ("Ask Deadbeat"));
+                box.setText (text);
+                box.onReturnKey();
+                w.wait();
+            };
+            const auto said = [&] { return w.has ("Answer") ? w.titled ("Answer").getDescription() : juce::String(); };
+            const auto before = w.saved();
+            type ("add a nasty riddim bass and put ott on it");
+            auto now = w.saved();
+            expect (now.song.tracks.size() == before.song.tracks.size() + 1, said());
+            expect (now.mixer.tracks[(size_t) tracks::getChannel (now.song.tracks.back())].effects.size() == 1, said());
+            w.picture ("ask-done");
+            w.key ('z', ctrl);
+            expect (w.saved().toJson() == before.toJson(), "one undo takes all of it back");
+
+            type ("write some sad chords");
+            now = w.saved();
+            expect (std::any_of (now.song.patterns.begin(), now.song.patterns.end(), [] (const Pattern& p) { return ! p.notes.empty(); }), said());
+
+            // Asking, and picking
+            type ("put reverb on the xylophone");
+            expect (said().isNotEmpty(), "says why not");
+            w.picture ("ask-unsure");
+
+            // A question opens the place and points
+            type ("how do i sidechain?");
+            expect (w.has ("Answer") && said().containsIgnoreCase ("sidechain"), said());
+            w.picture ("ask-help");
+            w.press ("Close answer");
+            expect (! w.has ("Answer"));
+
+            expect (dynamic_cast<juce::TextEditor&> (w.titled ("Ask Deadbeat")).isEmpty());
+
+            // Whatever an answer talks about is there, and gets pointed at
+            for (int t = 0; t < assistant::numTopics; ++t)
+            {
+                // Some need a clip or an effect to be open first, and the audio box is a window of its own
+                using T = assistant::Topic;
+                constexpr std::array later { T::monitor, T::latency, T::tempoLock, T::denoise, T::consolidate, T::split, T::linearPhase, T::targets, T::midSide, T::loop };
+                if (std::find (later.begin(), later.end(), (T) t) != later.end())
+                    continue;
+                assistant::Request r;
+                r.verb = assistant::Verb::help;
+                r.topic = (assistant::Topic) t;
+                r.sure = 1.0f;
+                w.key (juce::KeyPress::escapeKey);
+                w.main->carryOut ({ r });
+                w.wait();
+                const juce::String answer (assistant::HelpAnswer::get (r.topic).find);
+                expect (w.has ("Answer") && (answer.isEmpty() || w.has ("Pointer")), "nothing called " + answer + " for " + assistant::HelpAnswer::get (r.topic).say);
+            }
+
+            type ("asdf qwerty zxcv");
+            expect (said().isNotEmpty());
+            type ("open the mixer");
+            type ("");
+            const auto bpm = w.saved().bpm;
+            type ("set the tempo to 143");
+            expect (w.saved().bpm == 143.0 && bpm != 143.0, said());
+            type ("undo");
+            expect (w.saved().bpm == bpm, "undo by asking");
+        }
+
+        if (group ("Tracks are renamed where their names are"))
+        {
+            Window w { Project::fresh() };
+            const auto type = [&] (const char* name)
+            {
+                auto& box = dynamic_cast<juce::TextEditor&> (w.titled ("Name"));
+                box.setText (name);
+                box.onReturnKey();
+                w.wait();
+            };
+            w.show ("Editor");
+            w.drag (w.titled ("Edit Synth 1"), { 20, 8 }, { 20, 8 }, left, 2);
+            type ("Bass");
+            expect (w.has ("Edit Bass"));
+            w.show ("Mixer");
+            auto& name = w.button ("Bass");
+            w.drag (name, { 10, 5 }, { 10, 5 }, left, 2);
+            type ("Lead");
+            expect (w.has ("Lead volume"));
+            w.show ("Playlist");
+            auto* pencil = Window::find (*w.main, [] (juce::Component& c) { return c.getTitle() == "Rename Lead"; });
+            expect (pencil == nullptr, "only there with the mouse");
+            auto* more = Window::find (*w.main, [] (juce::Component& c) { return c.getTitle() == "More for Lead"; });
+            expect (more != nullptr);
+            if (more != nullptr)
+            {
+                auto& head = *more->getParentComponent();
+                const auto now = juce::Time::getCurrentTime();
+                head.mouseEnter (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), {}, {}, 0, 0, 0, 0, 0, &head, &head, now, {}, now, 0, false));
+                w.picture ("rename");
+                w.press ("Rename Lead");
+                type ("Growl");
+            }
+            auto p = w.saved();
+            expect (p.song.tracks[1].name == "Growl" && w.has ("More for Growl"));
         }
 
         if (group ("The shaper: its curve drawn, shapers added, moved and split, and all of it undone"))
         {
             Window w { basic() };
             w.show ("Mixer");
-            w.click ("Shaper");
+            w.addEffect ("Shaper Cox");
             expect (w.has ("Shaper curve"), "it opens as soon as it's added");
+            expect (w.isOnTop ("Shaper Cox") && w.isOpen ("Mixer") && ! w.window ("Mixer").isParentOf (&w.titled ("Shaper curve")), "in a window of its own");
+            w.picture ("shaper-window");
+            w.press ("Synth 1 channel");
+            expect (w.has ("Shaper curve"), "choosing another track leaves it there");
+            w.show ("Mixer");
+            w.key (KeyPress::escapeKey);
+            expect (! w.isOpen ("Mixer") && w.isOpen ("Shaper Cox"), "and so does closing the mixer");
+            w.key ('z', ctrl);
+            expect (! w.isOpen ("Shaper Cox"), "it goes when its effect does");
+            w.key ('y', ctrl);
+            w.show ("Mixer");
+            w.press ("Drums 1 channel");
+            w.press ("Open its window");
+            expect (w.isOnTop ("Shaper Cox"));
             const auto now = [&]
             {
-                for (const auto& t : w.saved().mixer.tracks)
+                for (const auto p = w.saved(); const auto& t : p.mixer.tracks)
                     for (const auto& e : t.effects)
                         if (e.type == EffectType::shaper)
                             return e.rack.get();
@@ -860,11 +1419,11 @@ struct UiTests final : juce::UnitTest
                         e.rack.set (s);
             Window w2 { p };
             w2.show ("Mixer");
-            w2.click ("Open the shaper");
+            w2.press ("Open its window");
             const auto order = [&]
             {
                 juce::StringArray all;
-                for (const auto& t : w2.saved().mixer.tracks)
+                for (const auto p = w2.saved(); const auto& t : p.mixer.tracks)
                     for (const auto& e : t.effects)
                         for (const auto& u : e.rack.get().units)
                             all.add (ShaperInfo::get (u.kind).key);
@@ -892,17 +1451,18 @@ struct UiTests final : juce::UnitTest
             for (int i = 0; i < 6; ++i)
                 w2.key ('z', juce::ModifierKeys::commandModifier);
             expect (order().startsWith ("time filter volume"), "undo brings back what was there: " + order());
-            auto& pop = w2.window ("Mixer");
-            pop.setSize (1000, 446);
+            auto& pop = w2.window ("Shaper Cox");
+            pop.setSize (980, 434);
             w2.press ("Filter shaper");
             for (const auto* text : { "Play once", "Snap", "Arch", "+ Add shaper", "Presets" })
                 expect (w2.button (text).getWidth() >= getButtonWidth (text), juce::String (text) + " fits in the smallest window");
             w2.picture ("shaper-small");
             w2.press (juce::String (ShaperInfo::get ((ShaperKind) (numShaperKinds - 1)).name) + " shaper");
-            w2.click ("Remove");
+            w2.press ("Remove shaper");
+            w2.wait();
             expect (! w2.has (juce::String (ShaperInfo::get ((ShaperKind) (numShaperKinds - 1)).name) + " shaper"));
             w2.key (KeyPress::escapeKey);
-            expect (! w2.has ("Shaper curve"), "Esc goes back to the mixer");
+            expect (! w2.has ("Shaper curve") && w2.isOnTop ("Mixer"), "Esc goes back to the mixer");
         }
 
         if (group ("Changing one clip leaves its copy alone"))
@@ -1060,7 +1620,7 @@ struct UiTests final : juce::UnitTest
         if (group ("The title bar: Deadbeat's own colours, and it still acts like a window"))
         {
             Window w { Project::fresh() };
-            juce::DocumentWindow window ("My song - Deadbeat", theme::desk, juce::DocumentWindow::allButtons, false);     // never on the screen
+            juce::DocumentWindow window ("My song - Deadbeat", theme::back, juce::DocumentWindow::allButtons, false);     // never on the screen
             theme::frame (window);
             window.setContentNonOwned (w.main.get(), true);
             window.setResizable (true, false);
@@ -1069,7 +1629,7 @@ struct UiTests final : juce::UnitTest
 
             const auto image = window.createComponentSnapshot (window.getLocalBounds());
             const auto colour = image.getPixelAt (window.getWidth() / 2, 16);
-            expect (colour == theme::desk, colour.toString());
+            expect (colour == theme::back, colour.toString());
             auto lit = 0;
             for (int x = 30; x < 160; ++x)
                 for (int y = 8; y < 32; ++y)
@@ -1092,7 +1652,7 @@ struct UiTests final : juce::UnitTest
             expect (window.findControlAtPoint ({ 1.0f, height * 0.5f }) == Kind::sizeLeft && window.findControlAtPoint ({ width - 1.0f, height - 1.0f }) == Kind::sizeBottomRight);
             window.clearContentComponent();
 
-            juce::DocumentWindow real ("Edges", theme::desk, juce::DocumentWindow::allButtons, true);     // a real window, but never shown
+            juce::DocumentWindow real ("Edges", theme::back, juce::DocumentWindow::allButtons, true);     // a real window, but never shown
             theme::frame (real);
             theme::drawSteadily (real);
             int dark = 0;
@@ -1128,16 +1688,10 @@ struct UiTests final : juce::UnitTest
             expect (w.has ("Drums 2 volume") && ! w.has ("Drums 1 kick volume"));
             w.click ("Show every drum");
             expect (w.has ("Drums 1 kick volume") && w.has ("Drums 2 hat volume"));
+            expect (w.titled ("Drums 2 hat channel").isVisible() && dynamic_cast<juce::Button&> (w.titled ("Drums 2 hat channel")).getButtonText() == "Hat");
             w.picture ("mixer-drums");
 
-            const auto helpFor = [&] (const juce::String& title)
-            {
-                auto& help = dynamic_cast<HelpLine&> (w.titled ("Help"));
-                help.show (&w.titled (title));
-                return help.getText();
-            };
             w.press ("Edit Drums 1");
-            expect (helpFor ("Kick").contains ("choose another sound"));
 
             // As many as there can be, then no more
             for (int i = 0; i < maxSynths; ++i)
@@ -1271,13 +1825,111 @@ struct UiTests final : juce::UnitTest
                 w.wait();
                 expectEquals (names ("Sounds"), juce::String ("Hip hop kick 2"));
 
-                // How it plays is under the lists
-                w.drag (w.titled ("Pitch"), { 10, 10 }, { 10, -20 });
-                expectWithinAbsoluteError (w.saved().kits[0][3].pitch, 3.0, 0.01);
+                // How it plays is on the other tab
+                w.press ("Edit drum sound");
+                expect (! w.has ("Genres") && w.titled ("Drum waveform").getHeight() < 100, w.titled ("Drum waveform").getBounds().toString());
+                const auto turn = [&] (const char* name, double to) { dynamic_cast<juce::Slider&> (w.titled (name)).setValue (to, juce::sendNotificationSync); w.wait(); };
+                turn ("Pitch", 3.0);
+                turn ("Reverb", 50.0);
+                turn ("Decay", 200.0);
+                w.click ("Reverse");
+                w.wait (400);
+                w.picture ("sampler");
+                auto pad = w.saved().kits[0][3];
+                expectWithinAbsoluteError (pad.pitch, 3.0, 0.01);
+                expect (pad.isShaped() && pad.shape[SoundShape::room] == 50.0f && pad.shape[SoundShape::decay] == 200.0f && pad.reverse);
+                for (const auto* knob : { "Volume", "Fade out", "Cutoff", "Boost", "Ring", "Group" })
+                    expect (w.titled (knob).getWidth() >= 40 && w.titled (knob).getBottom() <= w.titled (knob).getParentHeight(), knob);
+                w.press ("Reset drum");
+                expect (! w.saved().kits[0][3].isShaped() && w.saved().kits[0][3].path == pad.path);
+                w.press ("Drum sounds list");
+                expect (w.has ("Genres"));
+                w.click ("Hat");                          // the drum it's on, so it goes away, and comes back
+                expect (! w.has ("Genres") && w.has ("Kick step 1"));
+                w.click ("Hat");
+                expect (w.has ("Genres"));
+                w.press ("Close drum sounds");
+                expect (! w.has ("Genres") && ! w.has ("Close drum sounds"));
+                w.click ("Kick");
+                expect (w.has ("Genres"));
                 w.press ("What it plays");
                 expect (! w.has ("Genres") && w.has ("Kick step 1"));
             }
             packs.deleteRecursively();                      // made just for this test
+        }
+
+        if (group ("Drum patterns by genre, straight into the beat"))
+        {
+            Window w { basic() };
+            w.press ("Edit Drums 1");
+            if (juce::Desktop::getMousePosition().x < 850)    // a menu follows the real mouse if that's over it, so it opens on the other side
+                w.main->setTopLeftPosition (700, 0);
+            w.press ("Drum patterns");
+            auto* menu = juce::Component::getCurrentlyModalComponent();
+            expect (menu != nullptr);
+            if (menu != nullptr)
+            {
+                for (const auto key : { juce::KeyPress::downKey, juce::KeyPress::rightKey })
+                    menu->keyPressed (juce::KeyPress (key));
+                auto& desktop = juce::Desktop::getInstance();      // the genre's own menu is the newest window
+                auto* beats = desktop.getComponent (desktop.getNumComponents() - 1);
+                expect (beats != nullptr && beats != menu);
+                if (beats != nullptr)
+                    beats->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+                w.wait (300);
+            }
+            const auto p = w.saved();
+            const auto rows = DrumGenre::all()[0].patterns[0].getRows();
+            const auto& made = *p.song.find (p.song.clips[0].pattern);
+            for (int i = 0; i < made.bars * 16; ++i)
+                expect (made.getHit (0, i) == rows[0].get (i % 16) && made.getHit (3, i) == rows[3].get (i % 16));
+            w.picture ("beat");
+            w.key ('z', ctrl);
+            const auto undone = w.saved();                // where it has another number
+            expect (undone.song.find (undone.song.clips[0].pattern)->rows != made.rows);
+        }
+
+        if (group ("Drum tools: the arrows, Randomize and Swing"))
+        {
+            Window w { basic() };
+            w.press ("Edit Drums 1");
+            const auto beat = [&] { const auto p = w.saved(); return *p.song.find (p.song.clips[0].pattern); };
+            const auto name = [&] { return dynamic_cast<juce::Button&> (w.titled ("Drum patterns")).getButtonText(); };
+            const auto& all = DrumChoice::all();
+            for (const auto wanted : { 0, 1, 2 })
+            {
+                w.press ("Next pattern");
+                expect (DrumChoice::find (beat()) == wanted && name() == all[(size_t) wanted].getName(), name());
+            }
+            w.picture ("drum-tools");
+            w.press ("Previous pattern");
+            expect (DrumChoice::find (beat()) == 1);
+
+            // A changed one is nobody's, and the arrows carry on from where they were
+            w.click ("Perc step 2");
+            expect (name() == "Patterns");
+            w.press ("Next pattern");
+            expect (DrumChoice::find (beat()) == 2);
+            for (int i = 0; i < 3; ++i)
+                w.press ("Previous pattern");
+            expect (DrumChoice::find (beat()) == (int) all.size() - 1, "round to the last");
+
+            auto last = beat().rows;
+            for (int i = 0; i < 5; ++i)
+            {
+                w.click ("Randomize");
+                expect (beat().rows != last && name() == "Patterns");
+                last = beat().rows;
+            }
+            w.key ('z', ctrl);
+            expect (beat().rows != last);
+
+            dynamic_cast<juce::Slider&> (w.titled ("Swing")).setValue (60.0, juce::sendNotificationSync);
+            w.wait();
+            expect (w.saved().song.tracks[0].swing == 60);
+            w.picture ("drum-swing");
+            w.key ('z', ctrl);
+            expect (w.saved().song.tracks[0].swing == 0 && dynamic_cast<juce::Slider&> (w.titled ("Swing")).getValue() == 0.0);
         }
 
         if (group ("The synth: knobs, pictures, links, tabs, patches and undo"))
@@ -1286,6 +1938,13 @@ struct UiTests final : juce::UnitTest
             w.press ("Edit Synth 1");
             w.key (KeyPress::F8Key);
             const auto now = [&] (int synth = 0) { return w.saved().synths[(size_t) synth]; };
+            for (const auto perNote : { true, false, true })
+            {
+                w.press (perNote ? "LFO trigger" : "LFO free");
+                expect (now().lfos[0].perNote == perNote);
+            }
+            w.picture ("lfo-modes");
+            w.press ("LFO free");
             const auto centre = [] (juce::Component& c) { return c.getLocalBounds().getCentre().toFloat(); };
             const auto between = [&] (juce::Component& from, juce::Component& to) { return from.getLocalPoint (&to, centre (to)); };
             const auto before = now();
@@ -1302,6 +1961,24 @@ struct UiTests final : juce::UnitTest
             auto& link = w.titled ("Link LFO 1");
             w.drag (link, centre (link), between (link, level));
             expect (now().links.back() == Link { source::lfos, param::osc (1, param::level), 0.3f });
+            // Its amount is on the knob: drag the badge, and right-click it to take the link away
+            {
+                auto& linked = dynamic_cast<SynthKnob&> (level);
+                const auto badge = linked.getBadge (0).getCentre();
+                w.drag (level, badge, badge.translated (0.0f, -20.0f));
+                expectWithinAbsoluteError (now().links.back().amount, 0.45f, 0.021f);
+                expect (now().values == before.values, "the knob itself stays put");
+                w.picture ("synth-amount");
+                w.drag (level, badge, badge.translated (0.0f, 200.0f));
+                expectEquals (now().links.back().amount, -1.0f);
+                w.key ('z', ctrl);
+                w.key ('z', ctrl);
+                expectWithinAbsoluteError (now().links.back().amount, 0.3f, 0.001f);
+                w.drag (level, badge, badge, juce::ModifierKeys::rightButtonModifier);
+                expectEquals (now().links.size(), before.links.size());
+                w.key ('z', ctrl);
+                expectEquals (now().links.size(), before.links.size() + 1);
+            }
             w.click (link, centre (link));
             w.picture ("synth-linking");
             w.click (level, centre (level));
@@ -1335,9 +2012,10 @@ struct UiTests final : juce::UnitTest
             expectEquals (now().values[param::filter (1, param::reso)], 1.0f);
             dynamic_cast<juce::ToggleButton&> (w.titled ("Filter on")).triggerClick();
             w.wait();
-            dynamic_cast<juce::ComboBox&> (w.titled ("Filter type")).setSelectedId (FilterType::comb + 1);
+            dynamic_cast<juce::ComboBox&> (w.titled ("Filter type")).setSelectedId (FilterType::combPlus + 1);
             w.wait();
-            expect (now().on[SynthPatch::filter2] && now().filter[1] == FilterType::comb && now().filter[0] == before.filter[0]);
+            expect (now().on[SynthPatch::filter2] && now().filter[1] == FilterType::combPlus && now().filter[0] == before.filter[0] && now().values[param::filter (1, param::follow)] == 1.0f);
+            w.picture ("synth-comb");
 
             // Pictures
             auto& curve = w.titled ("Filter curve");
@@ -1508,6 +2186,378 @@ struct UiTests final : juce::UnitTest
             expect (on (w.saved(), 0, 2).isEmpty());
         }
 
+        if (group ("Any colours can be told apart, and a look survives being saved"))
+        {
+            using theme::getContrast;
+            const std::vector<juce::uint32> all { 0xff000000, 0xff1c1c1c, 0xff0b1430, 0xff2a0a0d, 0xff0a2114, 0xff1d0d2e, 0xff24150a, 0xffffffff, 0xffb8b8b8, 0xffece6e2, 0xffffe14a, 0xff4dff7c,
+                                                  0xff5cc8ff, 0xffb99aff, 0xffff7ad1, 0xffff2a36, 0xffff9130, 0xff808080, 0xff777777 };
+            auto words = 21.0f, lit = 21.0f, onLit = 21.0f, quiet = 21.0f;
+            theme::Look look;
+            for (const auto main : all)
+                for (const auto secondary : all)
+                    for (const auto accent : all)
+                    {
+                        look.main = juce::Colour (main);
+                        look.secondary = juce::Colour (secondary);
+                        look.accent = juce::Colour (accent);
+                        theme::apply (look);
+                        words = juce::jmin (words, getContrast (theme::ink, theme::back));
+                        lit = juce::jmin (lit, getContrast (theme::accent, theme::back));
+                        onLit = juce::jmin (onLit, getContrast (theme::onAccent, theme::accent));
+                        quiet = juce::jmin (quiet, getContrast (theme::mid, theme::back));
+                    }
+            expect (words >= 4.0f && lit >= 2.0f && onLit >= 3.5f && quiet >= 2.0f, juce::String (words) + " " + juce::String (lit) + " " + juce::String (onLit) + " " + juce::String (quiet));
+
+            look.style = theme::Look::machine;
+            look.font = theme::Look::gothic;
+            expect (theme::Look::fromString (look.toString()) == look);
+            for (const auto* odd : { "", "nonsense", "99 -4 x y z", "1", "{}" })
+            {
+                const auto read = theme::Look::fromString (odd);
+                expect (juce::isPositiveAndBelow (read.style, (int) theme::Look::numStyles) && juce::isPositiveAndBelow (read.font, (int) theme::Look::numFonts), odd);
+            }
+            theme::apply ({});
+        }
+
+        if (group ("Looks that are gone become the usual one, and keep their colours"))
+        {
+            const theme::Look usual;
+            expect (usual.style == theme::Look::lcd && usual.main == juce::Colour (0xff000000) && usual.secondary == juce::Colour (0xffffffff) && usual.accent == juce::Colour (0xff99141b));
+            for (const auto* old : { "Round", "Dither" })
+            {
+                const auto read = theme::Look::fromString (juce::String (old) + " Gothic ff0b1430 ffece6e2 ffff9130");
+                expect (read.style == theme::Look::lcd && read.font == theme::Look::gothic && read.main == juce::Colour (0xff0b1430) && read.accent == juce::Colour (0xffff9130), old);
+            }
+            expect (theme::Look::fromString ("Machine Machine ff0a0a0b ffece6e2 ffff2a36").style == theme::Look::machine);
+        }
+
+        if (group ("Turning a synth knob only draws what it changes, and undoes in one go"))
+        {
+            Window w { basic() };
+            w.main->setSize (1536, 800);
+            w.show ("Editor");
+            w.press ("Edit " + before (w, 1));
+            w.press ("How it sounds");
+            const auto old = w.saved();
+            auto* redraws = new Redraws (*w.main);                 // the window deletes it
+            const auto turn = [&] (const juce::String& ending)
+            {
+                auto& knob = *Window::find (*w.main, [&] (juce::Component& c) { return dynamic_cast<SynthKnob*> (&c) != nullptr && c.getTitle().endsWithIgnoreCase (ending); });
+                const auto middle = knob.getLocalBounds().toFloat().getCentre();
+                redraws->dirty.clear();
+                const auto before = dynamic_cast<juce::Slider&> (knob).getValue();
+                w.drag (knob, middle, middle.translated (0.0f, before > 0.5 ? 40.0f : -40.0f));
+                expect (std::abs (dynamic_cast<juce::Slider&> (knob).getValue() - before) > 0.1, ending + " turned");
+                expect (redraws->getArea() > 0.001 && redraws->getArea() < 0.12, ending + " drew " + juce::String (redraws->getArea() * 100.0, 1) + "% again");
+            };
+            turn ("position");
+            const auto after = w.saved();
+            const auto place = (size_t) param::osc (0, param::pos);
+            expect (after.synths[0].values[place] != old.synths[0].values[place]);
+            auto same = after;
+            same.synths[0].values[place] = old.synths[0].values[place];
+            // By what's saved, as every load numbers its tracks and clips afresh
+            expect (same.toJson() == old.toJson(), "nothing else changed");
+            w.key ('z', juce::ModifierKeys::commandModifier);
+            expect (w.saved().toJson() == old.toJson(), "undone at once");
+            w.key ('y', juce::ModifierKeys::commandModifier);
+            expect (w.saved().toJson() == after.toJson(), "and redone");
+            for (const auto* name : { "warp", "cutoff", "attack" })
+                turn (name);
+
+            w.show ("Mixer");
+            for (const auto* name : { "Master volume", "Synth 1 volume" })
+            {
+                auto& fader = w.titled (name);
+                const auto middle = fader.getLocalBounds().toFloat().getCentre();
+                redraws->dirty.clear();
+                w.drag (fader, middle, middle.translated (0.0f, 40.0f));
+                expect (redraws->getArea() > 0.001 && redraws->getArea() < 0.12, name + (" drew " + juce::String (redraws->getArea() * 100.0, 1)) + "% again");
+            }
+        }
+
+        if (group ("The Tip button opens the tip page"))
+        {
+            Window w { basic() };
+            const auto before = w.saved().toJson();
+            expect (w.pages.isEmpty());
+            w.press ("Tip");
+            expectEquals (w.pages.joinIntoString (" "), juce::String ("https://streamelements.com/spaghettisauce123_/tip"));
+            expect (w.saved().toJson() == before);
+            for (const auto width : { 1396, 1536 })
+            {
+                w.main->setSize (width, 700);
+                const auto& tip = w.titled ("Tip");
+                expect (tip.getWidth() >= 60 && tip.getHeight() >= 26 && tip.getX() > 0, "Tip fits at " + juce::String (width));
+                w.picture ("tip-" + juce::String (width));
+            }
+        }
+
+        if (group ("Settings change the look right away, and it's remembered"))
+        {
+            Window w { basic() };
+            const auto before = w.saved();
+            w.click ("Settings");
+            expect (w.has ("Settings"));
+            w.picture ("settings");
+            // Each style has its own colours, and gets back the ones it had
+            w.press ("Accent green");
+            w.press ("Machine style");
+            expect (theme::getLook().main == juce::Colour (0xff0a0a0b) && theme::getLook().secondary == juce::Colour (0xffece6e2) && theme::getLook().accent == juce::Colour (0xffb8141f));
+            w.press ("Accent orange");
+            w.press ("LCD style");
+            expect (theme::getLook().main == juce::Colour (0xff000000) && theme::getLook().accent == juce::Colour (0xff4dff7c));
+            w.press ("Accent dark red");
+            expect (theme::getLook() == theme::Look());
+            w.press ("Machine style");
+            expect (theme::getLook().accent == juce::Colour (0xffff9130));
+            w.press ("Accent dark red");
+            expect (theme::getLook() == theme::Look::usual (theme::Look::machine));
+            w.press ("Main navy");
+            w.press ("Secondary cream");
+            w.press ("Accent red");
+            w.press ("Gothic font");
+            auto look = theme::getLook();
+            expect (look.style == theme::Look::machine && look.font == theme::Look::gothic);
+            expect (theme::back == juce::Colour (0xff0b1430) && theme::ink == juce::Colour (0xffece6e2) && theme::accent == juce::Colour (0xffff2a36));
+            expect (theme::Look::fromString (w.settings.getValue ("look")) == look);
+
+            // Any colour at all
+            w.press ("Any accent colour");
+            w.picture ("settings-any");
+            dynamic_cast<juce::ColourSelector&> (w.titled ("Any colour")).setCurrentColour (juce::Colour (0xff12d6a0), juce::sendNotificationSync);
+            expect (theme::accent == juce::Colour (0xff12d6a0), theme::accent.toString());
+            w.press ("Any accent colour");
+            expect (! w.has ("Any colour") && w.has ("Marker font"));
+
+            w.key (juce::KeyPress::escapeKey);
+            expect (! w.has ("Close settings"));
+            look = theme::getLook();
+            theme::apply ({});
+            MainComponent again (w.settings, false);
+            expect (theme::getLook() == look, "still there next time");
+            theme::apply ({});
+
+            // Gothic became the usual font, once: a look from before it gets it, and one picked since stays
+            {
+                w.settings.removeValue ("gothicFont");
+                w.settings.setValue ("look", "LCD Machine ff0b1430 ffece6e2 ffff9130");
+                MainComponent first (w.settings, false);
+                expect (theme::getLook().font == theme::Look::gothic && theme::getLook().accent == juce::Colour (0xffff9130));
+            }
+            {
+                w.settings.setValue ("look", "LCD Marker ff0b1430 ffece6e2 ffff9130");
+                MainComponent second (w.settings, false);
+                expect (theme::getLook().font == theme::Look::marker);
+            }
+            theme::apply ({});
+            expectEquals (clips (w.saved()), clips (before));
+        }
+
+        if (group ("The mixer: a track's effects listed, dragged into order, and the next one shown when one goes"))
+        {
+            Window w { basic() };
+            w.show ("Mixer");
+            const auto order = [&]
+            {
+                juce::StringArray all;
+                const auto p = w.saved();
+                for (const auto& e : p.mixer.tracks[tracks::firstSynth].effects)
+                    all.add (EffectInfo::get (e.type).name);
+                return all.joinIntoString (", ");
+            };
+            // Anywhere on a strip chooses its track, and an empty one offers the effects
+            auto* strip = w.titled ("Synth 1 channel").getParentComponent();
+            w.drag (*strip, { 20.0f, 45.0f }, { 20.0f, 45.0f });
+            w.wait();
+            expect (w.has ("Effects to add"));
+            w.addEffect ("Chorus");
+            expect (! w.has ("Effects to add") && w.has ("Remove effect"));
+            w.press ("Add mixer effect");
+            expect (w.has ("Close effects to add"));
+            w.press ("Close effects to add");
+            expect (! w.has ("Effects to add"));
+            w.addEffect ("Delay");
+            w.addEffect ("Gate");
+            expectEquals (order(), juce::String ("Chorus, Delay, Gate"));
+
+            // Two places down in one drag, and back in one undo
+            auto& row = w.titled ("Chorus 1");
+            w.drag (row, { 70.0f, 10.0f }, { 70.0f, 10.0f + 2.0f * (float) (row.getHeight() + 4) });
+            w.wait();
+            expectEquals (order(), juce::String ("Delay, Gate, Chorus"));
+            w.key ('z', ctrl);
+            w.wait();
+            expectEquals (order(), juce::String ("Chorus, Delay, Gate"));
+
+            w.press ("Delay 2 on");
+            expect (! w.saved().mixer.tracks[tracks::firstSynth].effects[1].on);
+            w.drag (w.titled ("Delay 2"), { 70.0f, 10.0f }, { 70.0f, 10.0f });
+            w.wait();
+            w.picture ("mixer-chain");
+            w.press ("Remove effect");
+            expectEquals (order(), juce::String ("Chorus, Gate"));
+            w.press ("Remove effect");
+            expectEquals (order(), juce::String ("Chorus"), "the one after it was next");
+            w.press ("Remove effect");
+            expect (order().isEmpty() && w.has ("Effects to add"));
+        }
+
+        if (group ("The mixer: closing an effect keeps it, and only Remove takes it out"))
+        {
+            auto song = basic();
+            song.mixer.tracks[tracks::firstSynth].effects = { EffectSettings (EffectType::chorus), EffectSettings (EffectType::delay) };
+            Window w { song };
+            w.show ("Mixer");
+            w.press ("Synth 1 channel");
+            const auto count = [&] { return (int) w.saved().mixer.tracks[tracks::firstSynth].effects.size(); };
+            expect (w.has ("Remove effect") && w.has ("Close effect"));
+            w.picture ("mixer-open");
+
+            w.press ("Close effect");
+            expect (! w.has ("Remove effect") && ! w.has ("Close effect") && ! w.has ("Effects to add"));
+            expectEquals (count(), 2, "nothing removed");
+            w.picture ("mixer-closed");
+
+            // It stays closed for other tracks, with or without effects
+            w.press ("Synth 2 channel");
+            expect (! w.has ("Effects to add"));
+            w.press ("Synth 1 channel");
+            expect (! w.has ("Close effect"));
+
+            // Dragging one leaves it closed
+            auto& first = w.titled ("Chorus 1");
+            w.drag (first, { 70.0f, 10.0f }, { 70.0f, 10.0f + (float) (first.getHeight() + 4) });
+            w.wait();
+            expect (! w.has ("Close effect"));
+            {
+                const auto p = w.saved();
+                expect (p.mixer.tracks[tracks::firstSynth].effects[0].type == EffectType::delay, "dragged while closed");
+            }
+            w.key ('z', ctrl);
+
+            // A click opens it again
+            w.drag (w.titled ("Delay 2"), { 70.0f, 10.0f }, { 70.0f, 10.0f });
+            w.wait();
+            expect (w.has ("Close effect") && w.has ("Remove effect"));
+
+            // From closed, the ones to add come and go too
+            w.press ("Close effect");
+            w.press ("Add mixer effect");
+            expect (w.has ("Effects to add"));
+            w.press ("Close effects to add");
+            expect (! w.has ("Effects to add") && ! w.has ("Close effect"));
+            w.press ("Synth 2 channel");
+            w.press ("Add mixer effect");
+            expect (w.has ("Effects to add"));
+            w.press ("Close effects to add");
+            expect (! w.has ("Effects to add"));
+
+            // Adding one opens it, Remove takes out just that one, and undo brings it back
+            w.press ("Synth 1 channel");
+            w.addEffect ("Gate");
+            expect (w.has ("Close effect"));
+            expectEquals (count(), 3);
+            w.press ("Remove effect");
+            expectEquals (count(), 2);
+            w.key ('z', ctrl);
+            expectEquals (count(), 3);
+        }
+
+        if (group ("The mixer can be resized after its effect is gone"))
+        {
+            Window w { basic() };
+            w.show ("Mixer");
+            w.press ("Synth 1 channel");
+            w.addEffect ("Chorus");
+            w.press ("Drums 1 channel");
+            auto& mixer = w.window ("Mixer");
+            mixer.setSize (mixer.getWidth() - 60, mixer.getHeight() - 40);
+            w.wait();
+            expect (w.isOpen ("Mixer"));
+        }
+
+        if (group ("Every font and style fits on every screen"))
+        {
+            Window w { basic() };
+            w.main->setSize (1416, 758);
+            w.click ("Kick step 1");
+            w.click ("Snare step 5");
+            juce::StringArray tight;
+            const auto measure = [&] (const juce::String& where)
+            {
+                std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+                {
+                    if (auto* b = dynamic_cast<juce::TextButton*> (&c); b != nullptr && b->getWidth() > 0 && b->getButtonText().length() > 1 && b->getButtonText() != "..." && b->getProperties()["icon"].toString().isEmpty())
+                    {
+                        const auto font = juce::LookAndFeel::getDefaultLookAndFeel().getTextButtonFont (*b, b->getHeight());
+                        const auto needs = juce::GlyphArrangement::getStringWidth (font, b->getButtonText()) * 0.7f;
+                        if (needs > (float) b->getWidth() - 8.0f)
+                            tight.addIfNotAlreadyThere (where + ": " + b->getButtonText() + " needs " + juce::String (needs, 0) + " of " + juce::String (b->getWidth() - 8));
+                    }
+                    for (auto* child : c.getChildren())
+                        if (child->isVisible())
+                            walk (*child);
+                };
+                walk (*w.main);
+            };
+            const auto screens = [&] (const juce::String& name)
+            {
+                w.show ("Editor");
+                w.press ("Edit Drums 1");
+                measure (name);
+                w.picture ("look-" + name + "-drums");
+                w.press ("Edit " + before (w, 1));
+                w.press ("How it sounds");
+                measure (name);
+                w.picture ("look-" + name + "-synth");
+                w.press ("What it plays");
+                measure (name);
+                w.picture ("look-" + name + "-roll");
+                w.show ("Mixer");
+                measure (name);
+                w.picture ("look-" + name + "-mixer");
+                w.press ("Close Mixer");
+            };
+            theme::Look look;
+            for (int font = 0; font < theme::Look::numFonts; ++font)
+            {
+                w.click ("Settings");
+                w.press (juce::String (theme::Look::fonts[(size_t) font]) + " font");
+                w.click ("Settings");
+                screens (theme::Look::fonts[(size_t) font]);
+            }
+            w.click ("Settings");
+            w.press ("Machine font");
+            for (int style = 1; style < theme::Look::numStyles; ++style)
+            {
+                w.press (juce::String (theme::Look::styles[(size_t) style]) + " style");
+                w.click ("Settings");
+                screens (theme::Look::styles[(size_t) style] + juce::String (" style"));
+                w.click ("Settings");
+            }
+            w.press ("Main white");
+            w.click ("Settings");
+            screens ("Machine white");
+            w.click ("Settings");
+            w.press ("LCD style");
+            w.press ("Main white");
+            w.click ("Settings");
+            screens ("White");
+            std::function<void (juce::Component&)> readable = [&] (juce::Component& c)
+            {
+                if (auto* box = dynamic_cast<juce::ComboBox*> (&c))
+                    for (auto* child : box->getChildren())
+                        if (auto* label = dynamic_cast<juce::Label*> (child))
+                            expect (theme::getContrast (label->findColour (juce::Label::textColourId), theme::back) > 4.0f, "the words in " + box->getTitle());
+                for (auto* child : c.getChildren())
+                    readable (*child);
+            };
+            readable (*w.main);
+            expect (tight.isEmpty(), tight.joinIntoString ("\n"));
+            theme::apply ({});
+        }
+
         if (group ("The latency reading adds up, and explains itself"))
         {
             LatencyView view;
@@ -1529,7 +2579,7 @@ struct UiTests final : juce::UnitTest
                 juce::Image image (juce::Image::RGB, view.getWidth(), view.getHeight(), true, juce::SoftwareImageType());
                 {
                     juce::Graphics g (image);
-                    g.fillAll (theme::pane);
+                    g.fillAll (theme::back);
                     view.paintEntireComponent (g, false);
                 }
                 const auto file = pictures.getChildFile (title + ".png");
@@ -1639,7 +2689,7 @@ struct UiTests final : juce::UnitTest
             w.show ("Playlist");
             w.drag (list.line, list.at (2.5, 4), list.at (2.5, 4), left, 2);
             w.drag (list.line, list.at (2.5, 4), list.at (2.5, 4), left, 2);
-            expect (w.isOnTop ("Editor") && w.has ("Sound volume"));
+            expect (w.isOnTop ("Editor") && w.has ("Volume") && ! w.has ("Microphone"));
             w.picture ("audio");
 
             // A second one over the first goes on a track of its own
@@ -1649,8 +2699,33 @@ struct UiTests final : juce::UnitTest
             w.key ('z', ctrl);
 
             w.drag (list.line, list.at (2.5, 4), list.at (2.5, 4), left, 2);
-            dynamic_cast<juce::Slider&> (w.titled ("Sound volume")).setValue (-6.0);
+            dynamic_cast<juce::Slider&> (w.titled ("Volume")).setValue (-6.0, juce::sendNotificationSync);
             w.wait();
+            dynamic_cast<juce::Slider&> (w.titled ("Pitch")).setValue (3.0, juce::sendNotificationSync);
+            w.wait();
+            dynamic_cast<juce::Slider&> (w.titled ("Fade in")).setValue (250.0, juce::sendNotificationSync);
+            w.wait();
+            dynamic_cast<juce::Slider&> (w.titled ("Boost")).setValue (6.0, juce::sendNotificationSync);
+            w.wait();
+            w.click ("Reverse");
+            w.wait (600);
+            {
+                const auto a = named (w.saved(), vocal).audio;
+                expect (a.pitch == 3.0 && a.fadeIn == 0.25 && std::abs (a.shape[SoundShape::boost] - 6.0f) < 0.01f && a.backwards);
+            }
+            for (const auto on : { true, false, true })
+            {
+                w.click ("Tape");
+                w.wait (200);
+                expect (named (w.saved(), vocal).audio.tape == on);
+            }
+            w.picture ("audio-shaped");
+            w.press ("How it sounds");
+            expect (w.has ("Microphone") && ! w.has ("Volume"));
+            w.picture ("audio-mic");
+            w.press ("What it plays");
+            for (int i = 0; i < 4; ++i)
+                w.key ('z', ctrl);
             expectEquals (named (w.saved(), vocal).audio.gainDb, -6.0);
 
             // Through a synth's channel, then back to its own
@@ -1761,6 +2836,88 @@ struct UiTests final : juce::UnitTest
 
 static UiTests uiTests;
 
+// --turn "project": how long each movement of a knob takes to work out and draw, on a copy of a real project
+static int timeKnobs (const juce::File& file)
+{
+    Project project;
+    if (const auto result = Project::load (file, project); result.failed())
+        return std::cout << result.getErrorMessage() << std::endl, 1;
+    Window w { project };
+    w.main->setSize (1536, 800);
+    auto* redraws = new Redraws (*w.main);                 // the window deletes it
+    const auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+    const auto time = [&] (const juce::String& name, juce::Component& c)
+    {
+        const auto at = c.getLocalBounds().toFloat().getCentre().translated (0.0f, -8.0f);
+        const auto start = juce::Time::getCurrentTime();
+        const auto event = [&] (float y) { return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at.translated (0.0f, y), juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, start, at, start, 1, true); };
+        std::vector<double> works, draws;
+        auto area = 0.0;
+        juce::ModifierKeys::currentModifiers = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+        c.mouseDown (event (0.0f));
+        for (int i = 1; i <= 80; ++i)
+        {
+            redraws->dirty.clear();
+            const auto a = now();
+            c.mouseDrag (event ((i % 40 < 20 ? 1.0f : -1.0f) * 1.7f * (float) (i % 20)));
+            const auto b = now();
+            area += redraws->getArea() / 80.0;
+            redraws->draw();
+            works.push_back (b - a);
+            draws.push_back (now() - b);
+        }
+        juce::ModifierKeys::currentModifiers = juce::ModifierKeys();
+        c.mouseUp (event (0.0f));
+        std::sort (works.begin(), works.end());
+        std::sort (draws.begin(), draws.end());
+        std::cout << name << ": " << juce::String (works[40] + draws[40], 1) << " ms (" << juce::String (works[40], 2) << " to work out, " << juce::String (draws[40], 1) << " to draw), worst " << juce::String (works.back() + draws.back(), 1)
+                  << ", redraws " << juce::String (area * 100.0, 1) << "%" << std::endl;
+
+        // What takes the longest to draw there
+        c.repaint();
+        const auto region = redraws->dirty.getBounds();
+        std::vector<std::pair<double, juce::String>> costs;
+        std::function<void (juce::Component&)> each = [&] (juce::Component& in)
+        {
+            const auto place = in.getLocalArea (w.main.get(), region).getIntersection (in.getLocalBounds());
+            if (! in.isVisible() || place.isEmpty())
+                return;
+            juce::Graphics g (redraws->image);
+            g.addTransform (juce::AffineTransform::scale (1.25f));
+            g.reduceClipRegion (place);
+            const auto from = now();
+            for (int i = 0; i < 10; ++i)
+            {
+                in.paint (g);
+                in.paintOverChildren (g);
+            }
+            costs.push_back ({ (now() - from) / 10.0, juce::String (typeid (in).name()).fromLastOccurrenceOf ("::", false, false) + " " + in.getTitle() });
+            for (auto* child : in.getChildren())
+                each (*child);
+        };
+        each (*w.main);
+        std::sort (costs.begin(), costs.end(), [] (const auto& x, const auto& y) { return x.first > y.first; });
+        for (size_t i = 0; i < juce::jmin (costs.size(), (size_t) 6); ++i)
+            std::cout << "      " << juce::String (costs[i].first, 2) << " ms " << costs[i].second << std::endl;
+        redraws->dirty.clear();
+    };
+    w.show ("Editor");
+    const auto synth = std::find_if (project.song.tracks.begin(), project.song.tracks.end(), [] (const Track& t) { return t.kind == Pattern::Kind::notes; });
+    w.press ("Edit " + synth->name);
+    w.press ("How it sounds");
+    redraws->draw();
+    const auto knob = [&] (const juce::String& ending) -> juce::Component&
+    {
+        return *Window::find (*w.main, [&] (juce::Component& c) { return dynamic_cast<SynthKnob*> (&c) != nullptr && c.getTitle().endsWithIgnoreCase (ending); });
+    };
+    for (const auto* name : { "position", "warp", "cutoff", "attack", "volume" })
+        time (name, knob (name));
+    w.show ("Mixer");
+    redraws->draw();
+    time ("mixer volume", w.titled ("Master volume"));
+    return 0;
+}
+
 struct Runner final : juce::UnitTestRunner
 {
     void logMessage (const juce::String& text) override    { std::cout << text << std::endl; }
@@ -1769,10 +2926,13 @@ struct Runner final : juce::UnitTestRunner
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    theme::keepGraphicsLoaded();
     theme::LookAndFeel look;
     juce::LookAndFeel::setDefaultLookAndFeel (&look);
     if (argc > 2 && juce::String (argv[1]) == "--pictures")
         pictures = juce::File (argv[2]);
+    if (argc > 2 && juce::String (argv[1]) == "--turn")
+        return timeKnobs (juce::File (juce::String (argv[2])));
     for (int i = 1; i + 1 < argc; ++i)
         if (juce::String (argv[i]) == "--part")
         {
@@ -1780,6 +2940,8 @@ int main (int argc, char** argv)
             uiTests.numParts = juce::jmax (1, part.fromFirstOccurrenceOf ("/", false, false).getIntValue());
             uiTests.part = part.getIntValue() - 1;
         }
+        else if (juce::String (argv[i]) == "--only")
+            uiTests.only.addTokens (argv[i + 1], ",", "");
 
     int failures = 0;
     {
@@ -1790,6 +2952,12 @@ int main (int argc, char** argv)
             failures += runner.getResult (i)->failures;
     }
     juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    for (const auto& line : Window::sizes)
+    {
+        std::cout << line << std::endl;
+        if (line.startsWith ("SMALL") && ! line.contains (" step "))          // easy to hit, all of them
+            ++failures;
+    }
     std::cout << (failures == 0 ? "All tests passed" : "FAILED: " + std::to_string (failures)) << std::endl;
     return failures == 0 ? 0 : 1;
 }

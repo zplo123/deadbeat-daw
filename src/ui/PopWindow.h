@@ -9,13 +9,14 @@ namespace deadbeat
 class PopWindow final : public juce::Component
 {
 public:
-    static constexpr int titleHeight = 34, border = 5;
+    static constexpr int titleHeight = 36, border = 5;
+    static constexpr float headingHeight = 24.0f;
 
     PopWindow (const juce::String& name, juce::Component& content, juce::Point<int> least);
 
     std::function<void()> onClose, onMoved;               // onMoved is only for the user's own moves
 
-    void setHeading (const juce::String&, juce::Colour);
+    void setHeading (const juce::String&);
     void setExtra (juce::Component&, int width);          // more for the title bar
     void ignoreDoubleClick();                             // it just opened under the mouse, so a second click there isn't meant for it
     void setLeast (juce::Point<int>);                     // how small it can be, which may depend on what's in it
@@ -29,6 +30,7 @@ public:
     void restore (const juce::String& state);             // does nothing if that makes no sense
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void moved() override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -43,7 +45,6 @@ private:
     juce::Point<int> least;
     juce::Rectangle<int> place, titleArea;
     juce::String heading;
-    juce::Colour colour;
     bool filled = false, front = false, fitting = false;
     juce::TextButton fillButton { "Fill" }, closeButton { "X" };
     juce::ComponentBoundsConstrainer limits;

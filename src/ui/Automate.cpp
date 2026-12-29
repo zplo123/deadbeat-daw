@@ -94,7 +94,7 @@ float getKnobPosition (const Target& t, const Project& p)
 void showAutomateMenu (juce::Component& at, std::function<void()> onAutomate)
 {
     juce::PopupMenu menu;
-    menu.addItem ("Automate this in the song", std::move (onAutomate));
+    menu.addItem ("Automate", std::move (onAutomate));
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (at));
 }
 
@@ -124,11 +124,13 @@ CurveEditor::CurveEditor()
     for (const auto bars : { 1, 2, 4, 8, 16 })
     {
         auto* b = lengths.add (new juce::TextButton (juce::String (bars) + (bars == 1 ? " bar" : " bars")));
+        theme::setKind ({ b }, theme::Key::toggle);
         setUpButton (*this, *b, "How long the curve is", [this, bars]
         {
             onEdit ([id = pattern.id, bars] (Song& s) { s.setPatternBars (id, bars); });
         });
     }
+    theme::setKind ({ &smooth }, theme::Key::toggle);
     setUpButton (*this, smooth, "Round off the corners", [this] { edit ([] (Pattern& p) { p.curve.smooth = ! p.curve.smooth; }); });
 }
 
@@ -160,9 +162,9 @@ void CurveEditor::setPlayhead (double step)
 void CurveEditor::paint (juce::Graphics& g)
 {
     auto area = getLocalBounds().reduced (12, 8);
-    g.setColour (theme::bone);
+    g.setColour (theme::ink);
     g.setFont (theme::heading (22.0f));
-    g.drawFittedText ("Moves " + title, area.removeFromTop (30).withRight (lengths[0]->getX() - 10), juce::Justification::centredLeft, 1, 0.7f);
+    g.drawFittedText (title, area.removeFromTop (30).withRight (lengths[0]->getX() - 10), juce::Justification::centredLeft, 1, 0.7f);
     g.setFont (theme::typed (13.5f));
     const auto side = picture.getBounds().withX (area.getX()).withRight (picture.getX() - 8);
     g.drawText (labels[0], side, juce::Justification::topRight);

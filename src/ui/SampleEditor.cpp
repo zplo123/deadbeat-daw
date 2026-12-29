@@ -3,59 +3,22 @@
 namespace deadbeat
 {
 
-DragValue::DragValue (const juce::String& l, double lo, double hi, double step, double reset, std::function<juce::String (double)> f)
-    : label (l), low (lo), high (hi), perPixel (step), resetTo (reset), format (std::move (f))
-{
-    setTitle (label);
-    setRepaintsOnMouseActivity (true);
-    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
-    setTooltip ("Drag up or down. Double-click to reset");
-}
-
-void DragValue::setValue (double v)
-{
-    value = v;
-    setDescription (format (value));
-    repaint();
-}
-
-void DragValue::paint (juce::Graphics& g)
-{
-    const auto area = getLocalBounds();
-    g.setColour (isMouseOverOrDragging() ? theme::redText : theme::bone);
-    g.setFont (theme::heading (16.0f));
-    g.drawText (label, area, juce::Justification::centredLeft);
-    g.setFont (theme::typed (14.0f));
-    g.drawText (format (value), area, juce::Justification::centredRight);
-    g.setColour (theme::edge);
-    g.fillRect (area.withTop (area.getBottom() - 1));
-}
-
-void DragValue::mouseDown (const juce::MouseEvent&)           { valueAtDragStart = value; }
-void DragValue::mouseDoubleClick (const juce::MouseEvent&)    { onChange (resetTo); }
-
-void DragValue::mouseDrag (const juce::MouseEvent& e)
-{
-    onChange (juce::jlimit (low, high, valueAtDragStart - e.getDistanceFromDragStartY() * perPixel));
-}
-
 //==============================================================================
-void WaveformEditor::show (const PadSettings& s, SamplePtr newSample, const juce::String& text)
+void WaveformEditor::show (const PadSettings& s, SamplePtr newSample, SamplePtr newShaped, const juce::String& text)
 {
     settings = s;
     sample = std::move (newSample);
+    shaped = std::move (newShaped);
     message = text;
     repaint();
 }
 
 void WaveformEditor::paint (juce::Graphics& g)
 {
-    const auto area = getLocalBounds().toFloat();
+    const auto whole = getLocalBounds().toFloat();
+    const auto area = sample != nullptr && shaped != nullptr ? whole.withTrimmedBottom (std::floor (whole.getHeight() * 0.44f)) : whole;
+    theme::drawWell (g, whole);
     g.setColour (theme::ink);
-    g.fillRect (area);
-    g.setColour (theme::edge);
-    g.drawRect (area, 1.5f);
-    g.setColour (theme::bone);
 
     if (sample == nullptr)
     {
@@ -73,7 +36,7 @@ void WaveformEditor::paint (juce::Graphics& g)
         const auto slice = outline[juce::jmin (outline.size() - 1, (size_t) x * outline.size() / (size_t) getWidth())];
         const auto top = juce::jlimit (-1.0f, 1.0f, slice.getEnd()), bottom = juce::jlimit (-1.0f, 1.0f, slice.getStart());
         const auto used = (float) x >= startX && (float) x <= endX;
-        g.setColour (used ? theme::bone : theme::rule);
+        g.setColour (used ? theme::mid : theme::low);
         g.fillRect ((float) x, middle - top * half, 1.0f, juce::jmax (1.0f, (top - bottom) * half));
     }
 
@@ -81,7 +44,7 @@ void WaveformEditor::paint (juce::Graphics& g)
     {
         const auto seconds = settings.fadeMs * 0.001 * std::exp2 (settings.pitch / 12.0);
         const auto fadeWidth = juce::jmin (endX - startX, (float) (seconds / sample->getSeconds()) * area.getWidth());
-        g.setColour (theme::redText);
+        g.setColour (theme::accent);
         // Reversed sounds end at the start line
         if (settings.reverse)
             g.drawLine (startX, area.getBottom() - 2.0f, startX + fadeWidth, 2.0f, 1.5f);
@@ -89,14 +52,32 @@ void WaveformEditor::paint (juce::Graphics& g)
             g.drawLine (endX - fadeWidth, 2.0f, endX, area.getBottom() - 2.0f, 1.5f);
     }
 
-    g.setColour (theme::redText);
+    g.setColour (theme::accent);
     g.fillRect (juce::jlimit (0.0f, area.getWidth() - 3.0f, startX), 0.0f, 3.0f, area.getHeight());
     g.fillRect (juce::jlimit (0.0f, area.getWidth() - 3.0f, endX - 3.0f), 0.0f, 3.0f, area.getHeight());
 
-    g.setColour (theme::bone);
+    g.setColour (theme::ink);
     g.setFont (theme::typed (13.0f));
     const auto length = juce::String (sample->getSeconds() * (settings.end - settings.start), 2) + " s";
     g.drawText (length, getLocalBounds().reduced (10, 2).removeFromTop (16), juce::Justification::centredRight);
+
+    if (shaped == nullptr)
+        return;
+    const auto below = whole.withTop (area.getBottom()).reduced (2.0f, 0.0f);
+    g.setColour (theme::low);
+    g.fillRect (below.withHeight (1.0f));
+    juce::RectangleList<float> bars;
+    const auto centre = below.getCentreY(), reach = below.getHeight() * 0.5f - 4.0f;
+    for (int x = 0; x < (int) below.getWidth(); ++x)
+    {
+        const auto slice = shaped->outline[juce::jmin (shaped->outline.size() - 1, (size_t) ((float) x / below.getWidth() * (float) shaped->outline.size()))];
+        const auto top = juce::jlimit (-1.0f, 1.0f, slice.getEnd()), bottom = juce::jlimit (-1.0f, 1.0f, slice.getStart());
+        bars.addWithoutMerging ({ below.getX() + (float) x, centre - top * reach, 1.0f, juce::jmax (1.0f, (top - bottom) * reach) });
+    }
+    g.setColour (theme::ink);
+    g.fillRectList (bars);
+    g.setColour (theme::ink);
+    g.drawText (juce::String (shaped->getSeconds(), 2) + " s", below.reduced (8.0f, 2.0f).withHeight (16.0f), juce::Justification::centredRight);
 }
 
 WaveformEditor::Grab WaveformEditor::grabAt (int x) const
@@ -138,57 +119,105 @@ void WaveformEditor::mouseDrag (const juce::MouseEvent& e)
 //==============================================================================
 SampleEditor::SampleEditor()
     : onAudition (waveform.onAudition),
-      pitch ("Pitch", -PadSettings::maxPitch, PadSettings::maxPitch, 0.1, 0.0, [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " st"; }),
-      gain ("Gain", PadSettings::minGainDb, PadSettings::maxGainDb, 0.2, 0.0, [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; }),
-      fade ("Fade", 0.0, PadSettings::maxFadeMs, 4.0, 0.0, [] (double v) { return juce::String (juce::roundToInt (v)) + " ms"; }),
-      cut ("Cut group", 0.0, PadSettings::maxCutGroup, 0.04, 0.0, [] (double v) { return v < 0.5 ? juce::String ("off") : juce::String (juce::roundToInt (v)); })
+      knobs ([]
+      {
+          using S = SoundShape;
+          using U = EffectParam::Unit;
+          const auto join = [] (std::vector<ShapeKnobs::Knob> a, const std::vector<ShapeKnobs::Knob>& b) { a.insert (a.end(), b.begin(), b.end()); return a; };
+          return std::vector<ShapeKnobs::Group> {
+              { "Pitch", join ({ { pitch, { "pitch", "Pitch", -PadSettings::maxPitch, PadSettings::maxPitch, 0, 0, U::semitones } } }, ShapeKnobs::shapes ({ S::fine, S::length, S::bend, S::bendTime })) },
+              { "Cut", { { cutsItself, { "self", "Itself", 0, 1, 1, 0.5f, U::choice, { "Off", "On" } } }, { cutGroup, { "group", "Group", 0, PadSettings::maxCutGroup, 0, 2, U::choice, { "Off", "1", "2", "3", "4" } } } } },
+              { "Volume", join (join ({ { gain, { "gain", "Volume", PadSettings::minGainDb, PadSettings::maxGainDb, 0, 0, U::dB } } }, ShapeKnobs::shapes ({ S::attack, S::hold, S::sustain })),
+                                join ({ { fade, { "fade", "Fade out", 0, PadSettings::maxFadeMs, 0, 200, U::ms } } }, ShapeKnobs::shapes ({ S::pan }))) },
+              { "Filter", ShapeKnobs::shapes ({ S::filter, S::cutoff, S::reso, S::filterEnv, S::filterTime }) },
+              { "LFO", ShapeKnobs::shapes ({ S::lfo, S::lfoSpeed, S::lfoAmount }) },
+              { "Effects", ShapeKnobs::shapes ({ S::boost, S::tone, S::ring, S::ringFreq, S::room, S::roomSize, S::delay }) } };
+      }()),
+      decay (SoundShape::get (SoundShape::decay), SoundShape::get (SoundShape::decay).initial),
+      switches ({ { reverse, "Reverse" }, { SoundShape::normalize, "Normalize" } })
 {
-    for (auto* child : std::initializer_list<juce::Component*> { &waveform, &pitch, &gain, &fade, &cut, &reverse, &cutsItself })
+    setTitle ("Sampler");
+    for (auto* child : std::initializer_list<juce::Component*> { &waveform, &knobs, &switches, &decay })
         addAndMakeVisible (child);
-    for (auto* button : { &reverse, &cutsItself })
-        button->setWantsKeyboardFocus (false);
+    waveform.setTitle ("Drum waveform");
+    decay.isKnob = true;
+    decay.say = [p = SoundShape::get (SoundShape::decay)] (float v) { return v >= p.high ? juce::String ("Off") : p.format (v); };
+    decay.onValueChange = [this] { onEdit ([v = (float) decay.getValue()] (PadSettings& p) { p.shape[SoundShape::decay] = v; }); };
+    setUpButton (*this, resetButton, {}, [this]
+    {
+        onEdit ([] (PadSettings& p)
+        {
+            PadSettings plain;
+            plain.path = p.path;
+            plain.cutsItself = p.cutsItself;
+            plain.cutGroup = p.cutGroup;
+            p = plain;
+        });
+    });
+    resetButton.setTitle ("Reset drum");
 
-    const auto tenths = [] (double v) { return std::round (v * 10.0) / 10.0; };
-    pitch.onChange = [=, this] (double v) { onEdit ([=] (PadSettings& p) { p.pitch = tenths (v); }); };
-    gain.onChange = [=, this] (double v) { onEdit ([=] (PadSettings& p) { p.gainDb = tenths (v); }); };
-    fade.onChange = [this] (double v) { onEdit ([=] (PadSettings& p) { p.fadeMs = std::round (v); }); };
-    cut.onChange = [this] (double v) { onEdit ([=] (PadSettings& p) { p.cutGroup = juce::roundToInt (v); }); };
-    reverse.onClick = [this] { onEdit ([on = reverse.getToggleState()] (PadSettings& p) { p.reverse = on; }); };
-    cutsItself.onClick = [this] { onEdit ([on = cutsItself.getToggleState()] (PadSettings& p) { p.cutsItself = on; }); };
+    knobs.onChange = [this] (int id, float v)
+    {
+        onEdit ([=] (PadSettings& p)
+        {
+            const auto tenths = std::round (v * 10.0) / 10.0;
+            switch (id)
+            {
+                case pitch:       p.pitch = tenths; break;
+                case gain:        p.gainDb = tenths; break;
+                case fade:        p.fadeMs = std::round (v); break;
+                case cutGroup:    p.cutGroup = juce::roundToInt (v); break;
+                case cutsItself:  p.cutsItself = v > 0.5f; break;
+                default:          p.shape[id] = v; break;
+            }
+        });
+    };
+    switches.onChange = [this] (int id, bool on)
+    {
+        onEdit ([=] (PadSettings& p)
+        {
+            if (id == reverse)
+                p.reverse = on;
+            else
+                p.shape[id] = on ? 1.0f : 0.0f;
+        });
+    };
     waveform.onTrim = [this] (double start, double end) { onEdit ([=] (PadSettings& p) { p.start = start; p.end = end; }); };
-
-    waveform.setTooltip ("Click to hear it. Drag the red lines to trim it");
-    cutsItself.setTooltip ("Each hit stops this drum's last one. Untick it to let long sounds ring over each other");
-    cut.setTooltip ("Drums in the same group cut each other off, like open and closed hats");
 }
 
-void SampleEditor::show (const PadSettings& pad, SamplePtr sample, const juce::String& problem)
+void SampleEditor::show (const PadSettings& pad, SamplePtr sample, SamplePtr shaped, const juce::String& problem)
 {
-    waveform.show (pad, std::move (sample), problem);
-    pitch.setValue (pad.pitch);
-    gain.setValue (pad.gainDb);
-    fade.setValue (pad.fadeMs);
-    cut.setValue (pad.cutGroup);
-    reverse.setToggleState (pad.reverse, juce::dontSendNotification);
-    cutsItself.setToggleState (pad.cutsItself, juce::dontSendNotification);
+    waveform.show (pad, std::move (sample), std::move (shaped), problem);
+    knobs.show (pad.shape);
+    decay.setValue (pad.shape[SoundShape::decay], juce::dontSendNotification);
+    knobs.set (pitch, (float) pad.pitch);
+    knobs.set (gain, (float) pad.gainDb);
+    knobs.set (fade, (float) pad.fadeMs);
+    knobs.set (cutGroup, (float) pad.cutGroup);
+    knobs.set (cutsItself, pad.cutsItself ? 1.0f : 0.0f);
+    switches.set (reverse, pad.reverse);
+    switches.set (SoundShape::normalize, pad.shape.isOn (SoundShape::normalize));
 }
 
 void SampleEditor::resized()
 {
     auto area = getLocalBounds();
-    auto values = area.removeFromRight (juce::jmin (320, area.getWidth() / 2));
-    area.removeFromRight (14);
-    waveform.setBounds (area);
-    const auto height = values.getHeight() / 3, width = (values.getWidth() - 14) / 2;
-    const auto pair = [&] (juce::Component& a, juce::Component& b)
-    {
-        auto row = values.removeFromTop (height);
-        a.setBounds (row.removeFromLeft (width));
-        b.setBounds (row.removeFromRight (width));
-    };
-    pair (pitch, gain);
-    pair (fade, cut);
-    pair (reverse, cutsItself);
+    auto top = area.removeFromTop (116);
+    area.removeFromTop (8);
+    knobs.setBounds (area);
+    decayPlace = top.removeFromLeft (118);
+    decay.setBounds (decayPlace.reduced (6, 5));
+    top.removeFromLeft (8);
+    auto row = top.removeFromTop (28);
+    resetButton.setBounds (row.removeFromRight (getButtonWidth (resetButton.getButtonText())));
+    switches.setBounds (row);
+    top.removeFromTop (6);
+    waveform.setBounds (top);
+}
+
+void SampleEditor::paint (juce::Graphics& g)
+{
+    theme::drawPanel (g, decayPlace.toFloat(), theme::accent, 7.0f);
 }
 
 } // namespace deadbeat

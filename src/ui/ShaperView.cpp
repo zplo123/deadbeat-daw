@@ -124,14 +124,14 @@ int ShaperCurve::findLine (juce::Point<float> at) const
 void ShaperCurve::paint (juce::Graphics& g)
 {
     const auto plot = getPlot();
-    g.fillAll (theme::ink);
+    g.fillAll (theme::screen);
 
     // Beats, with the grid between them
     for (int i = 0; i <= grid; ++i)
     {
         const auto beat = beats * i / grid;
         const auto strong = std::abs (beat - std::round (beat)) < 1.0e-6 || i == 0 || i == grid;
-        g.setColour (theme::rule.withMultipliedAlpha (strong ? 1.6f : 0.8f));
+        g.setColour (strong ? theme::low : theme::dim);
         g.fillRect (toScreen ((float) i / (float) grid, 0.0f).x, plot.getY(), strong ? 1.5f : 1.0f, plot.getHeight());
     }
     const auto& what = ShaperInfo::get (kind).lanes[(size_t) lane];
@@ -139,9 +139,9 @@ void ShaperCurve::paint (juce::Graphics& g)
     for (const auto y : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f })
     {
         const auto line = toScreen (0.0f, y).y;
-        g.setColour (theme::rule);
+        g.setColour (theme::dim);
         g.fillRect (plot.getX(), line, plot.getWidth(), 1.0f);
-        g.setColour (theme::faded.withAlpha (0.8f));
+        g.setColour (theme::mid.withAlpha (0.8f));
         g.drawText (what.format (y), juce::Rectangle<float> (plot.getX() + 4.0f, y > 0.9f ? line + 2.0f : line - 15.0f, 90.0f, 13.0f), juce::Justification::centredLeft);
     }
 
@@ -159,7 +159,7 @@ void ShaperCurve::paint (juce::Graphics& g)
             for (size_t i = row->size(); i-- > 0;)
                 shape.lineTo (x (i), middle + level (i));
             shape.closeSubPath();
-            g.setColour (row == &in ? theme::faded.withAlpha (0.22f) : theme::blood.withAlpha (0.65f));
+            g.setColour (row == &in ? theme::ink.withAlpha (0.16f) : theme::ink.withAlpha (0.38f));
             g.fillPath (shape);
         }
 
@@ -169,7 +169,7 @@ void ShaperCurve::paint (juce::Graphics& g)
         const auto end = juce::jmin (1.0, reach);
         const auto a = toScreen (0.0f, 1.0f), b = toScreen ((float) end, (float) (1.0 - end / reach));
         const float dashes[] { 5.0f, 5.0f };
-        g.setColour (theme::faded.withAlpha (0.6f));
+        g.setColour (theme::mid.withAlpha (0.6f));
         g.drawDashedLine ({ a, b }, dashes, 2, 1.0f);
     }
 
@@ -195,9 +195,9 @@ void ShaperCurve::paint (juce::Graphics& g)
     under.lineTo (plot.getBottomRight());
     under.lineTo (plot.getBottomLeft());
     under.closeSubPath();
-    g.setColour (theme::red.withAlpha (0.10f));
+    g.setColour (theme::accent.withAlpha (0.10f));
     g.fillPath (under);
-    g.setColour (theme::redText);
+    g.setColour (theme::accent);
     g.strokePath (line, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved));
 
     if (pen == points)
@@ -205,26 +205,26 @@ void ShaperCurve::paint (juce::Graphics& g)
         {
             const auto big = (int) i == over || (int) i == grabbed;
             const auto spot = juce::Rectangle<float> (big ? 12.0f : 9.0f, big ? 12.0f : 9.0f).withCentre (toScreen (wave.points[i].x, wave.points[i].y));
-            g.setColour (chosen[i] ? theme::bone : theme::ink);
-            wave.points[i].soft ? g.fillEllipse (spot) : g.fillRect (spot);
-            g.setColour (theme::bone);
-            wave.points[i].soft ? g.drawEllipse (spot, 1.8f) : g.drawRect (spot, 1.8f);
+            g.setColour (chosen[i] ? theme::accent : theme::back);
+            wave.points[i].soft ? g.fillEllipse (spot) : g.fillRoundedRectangle (spot, 2.0f);
+            g.setColour (chosen[i] ? theme::accent : theme::ink);
+            wave.points[i].soft ? g.drawEllipse (spot, 1.6f) : g.drawRoundedRectangle (spot, 2.0f, 1.6f);
         }
 
     if (doing == Doing::picking)
     {
-        g.setColour (theme::bone.withAlpha (0.12f));
+        g.setColour (theme::ink.withAlpha (0.12f));
         g.fillRect (picked);
-        g.setColour (theme::bone);
+        g.setColour (theme::ink);
         g.drawRect (picked, 1.0f);
     }
 
     if (place >= 0.0f)
     {
         const auto spot = toScreen (place, juce::jlimit (0.0f, 1.0f, height));
-        g.setColour (theme::bone.withAlpha (0.8f));
+        g.setColour (theme::ink.withAlpha (0.8f));
         g.fillRect (spot.x - 0.75f, plot.getY(), 1.5f, plot.getHeight());
-        g.setColour (theme::redText);
+        g.setColour (theme::accent);
         g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre (spot));
     }
 
@@ -234,14 +234,13 @@ void ShaperCurve::paint (juce::Graphics& g)
         const auto& p = wave.points[(size_t) at];
         const auto spot = toScreen (p.x, p.y);
         const auto label = juce::Rectangle<float> (112.0f, 18.0f).withCentre ({ spot.x, spot.y < plot.getY() + 34.0f ? spot.y + 22.0f : spot.y - 20.0f }).constrainedWithin (plot);
-        g.setColour (theme::desk.withAlpha (0.85f));
-        g.fillRect (label);
-        g.setColour (theme::bone);
+        g.setColour (theme::back.withAlpha (0.85f));
+        g.fillRoundedRectangle (label, 4.0f);
+        g.setColour (theme::ink);
         g.setFont (theme::typed (13.0f));
         g.drawText (what.format (p.y), label, juce::Justification::centred);
     }
-    g.setColour (theme::edge);
-    g.drawRect (getLocalBounds(), 1);
+    theme::frameWell (g, getLocalBounds().toFloat());
 }
 
 void ShaperCurve::mouseMove (const juce::MouseEvent& e)
@@ -487,14 +486,16 @@ public:
     {
         const auto* unit = view.settings.find (kind);
         const auto lit = view.chosen == kind, on = unit != nullptr && unit->on;
-        const auto area = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (lit ? theme::blood : mouseOver ? theme::oxblood : theme::pane);
-        g.fillRect (area);
-        g.setColour (lit ? theme::redText : theme::edge);
-        g.drawRect (area, 1.0f);
-        g.setColour (on ? theme::bone : theme::faded);
-        g.setFont (theme::heading (17.0f));
-        g.drawText (on ? getName() : getName() + " (off)", getLocalBounds().reduced (6, 0), juce::Justification::centred);
+        const auto words = theme::drawKey (g, theme::Key::toggle, getLocalBounds().toFloat(), lit, mouseOver, ! on);
+        const auto lamp = juce::Rectangle<float> (6.0f, 6.0f).withCentre ({ 13.0f, (float) getHeight() * 0.5f });
+        g.setColour (words);
+        if (theme::isMachine())
+            theme::drawLamp (g, lamp.getCentre(), 6.0f, on);
+        else
+            on ? g.fillEllipse (lamp) : g.drawEllipse (lamp, 1.0f);
+        g.setColour (on || lit ? words : theme::mid);
+        g.setFont (theme::heading (16.0f));
+        g.drawText (getName(), getLocalBounds().withTrimmedLeft (22).withTrimmedRight (4), juce::Justification::centredLeft);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -552,7 +553,6 @@ ShaperView::ShaperView()
         addAndMakeVisible (b);
     };
 
-    setUpButton (*this, back, "Back to the mixer. Esc does the same", [this] { onClose(); });
     setUpButton (*this, presets, "Ready-made shapers to start from, sorted by what they do", [this] { showPresetMenu(); });
     setUpButton (*this, previousPreset, "The preset before this one", [this] { stepPreset (-1); });
     setUpButton (*this, nextPreset, "The next preset, a quick way to try them all while the song plays", [this] { stepPreset (1); });
@@ -567,6 +567,7 @@ ShaperView::ShaperView()
         onEdit ([k = chosen] (ShaperSettings& s) { std::erase_if (s.units, [k] (const ShaperUnit& u) { return u.kind == k; }); });
     });
 
+    remove.setTitle ("Remove shaper");
     mix = std::make_unique<ParamSlider> (mixParam, 100.0);
     mix->setTitle ("Shaper mix");
     mix->onValueChange = [this] { onMix ((float) mix->getValue()); };
@@ -584,6 +585,13 @@ ShaperView::ShaperView()
     for (size_t i = 0; i < pens.size(); ++i)
         setUpButton (*this, pens[i], penHelp[i], [this, i] { curve.pen = (int) i; refresh(); });
 
+    for (auto* row : std::initializer_list<juce::Button*> { &lanes[0], &lanes[1], &snapButton, &once })
+        theme::setKind ({ row }, theme::Key::toggle);
+    for (auto& b : bandTabs)
+        theme::setKind ({ &b }, theme::Key::toggle);
+    for (auto& b : pens)
+        theme::setKind ({ &b }, theme::Key::toggle);
+    theme::setKind ({ &length, &restart, &gridButton }, theme::Key::screen);
     setUpButton (*this, shapes, "Ready-made curves for this shaper", [this] { showShapeMenu(); });
     setUpButton (*this, edit, "Turn the curve round, copy it, or make up a new one", [this] { showEditMenu(); });
     setUpButton (*this, gridButton, "How many parts the grid has", [this]
@@ -630,7 +638,7 @@ void ShaperView::editWave (std::function<void (ShaperWave&)> change)
     editUnit ([&, b = (size_t) band, l = (size_t) lane] (ShaperUnit& u) { change (u.bands[b].waves[l]); });
 }
 
-void ShaperView::show (const EffectSettings& e, const juce::String& where)
+void ShaperView::show (const EffectSettings& e)
 {
     if (std::exchange (effect, e.id) != e.id)
     {
@@ -639,7 +647,6 @@ void ShaperView::show (const EffectSettings& e, const juce::String& where)
         chosen = e.rack.get().units.empty() ? ShaperKind::volume : e.rack.get().units.front().kind;
     }
     settings = e.rack.get();
-    title = "Shaper on " + where;
     power.setToggleState (e.on, juce::dontSendNotification);
     mix->setValue (e.values[0], juce::dontSendNotification);
     refresh();
@@ -861,9 +868,7 @@ void ShaperView::update (const ShaperScope* scope)
 
 bool ShaperView::handleKey (const juce::KeyPress& key)
 {
-    if (key == juce::KeyPress (juce::KeyPress::escapeKey))
-        onClose();
-    else if (key == juce::KeyPress (juce::KeyPress::deleteKey) || key == juce::KeyPress (juce::KeyPress::backspaceKey))
+    if (key == juce::KeyPress (juce::KeyPress::deleteKey) || key == juce::KeyPress (juce::KeyPress::backspaceKey))
         curve.removeChosen();
     else
         return false;
@@ -879,7 +884,7 @@ void ShaperView::showAddMenu()
         const auto kind = (ShaperKind) k;
         const auto& info = ShaperInfo::get (kind);
         if (settings.find (kind) == nullptr)
-            menu.addItem (juce::String (info.name) + "  -  " + info.says, [this, kind] { add (kind); });
+            menu.addItem (info.name, [this, kind] { add (kind); });
     }
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (adder));
 }
@@ -895,7 +900,7 @@ void ShaperView::showPresetMenu()
         for (const auto& p : group.presets)
         {
             inHere = inHere || now == p.name;
-            list.addItem (juce::String (p.name) + "  -  " + p.says, true, now == p.name, [this, name = juce::String (p.name)] { usePreset (name); });
+            list.addItem (p.name, true, now == p.name, [this, name = juce::String (p.name)] { usePreset (name); });
         }
         menu.addSubMenu (group.name, list, true, nullptr, inHere);
     }
@@ -991,7 +996,7 @@ void ShaperView::showRestartMenu()
     if (unit == nullptr)
         return;
     juce::PopupMenu menu;
-    const std::array<const char*, 3> says { "Follows the song's beat", "Starts over on each loud hit in this sound", "Starts over on each kick from your drum machines" };
+    const std::array<const char*, 3> says { "Song", "Every hit", "Every kick" };
     for (size_t i = 0; i < says.size(); ++i)
         menu.addItem (says[i], true, unit->restart == (int) i, [this, i]
         {
@@ -1024,18 +1029,7 @@ void ShaperView::showChipMenu (ShaperKind kind)
 //==============================================================================
 void ShaperView::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::pane);
-    g.setColour (theme::edge);
-    g.drawRect (getLocalBounds(), 1);
-    g.setColour (theme::bone);
-    g.setFont (theme::heading (22.0f));
-    g.drawText (title, headline, juce::Justification::centredLeft);
-    if (getUnit() == nullptr)
-    {
-        g.setColour (theme::faded);
-        g.setFont (theme::typed (16.0f));
-        g.drawText ("Nothing here yet. Press + Add shaper, or start from one of the Presets.", plot, juce::Justification::centred);
-    }
+    g.fillAll (theme::plate);
 }
 
 void ShaperView::resized()
@@ -1051,15 +1045,11 @@ void ShaperView::resized()
     const auto placeButton = [&] (juce::Rectangle<int>& row, juce::TextButton& b) { place (row, b, getButtonWidth (b.getButtonText())); };
 
     auto top = area.removeFromTop (28);
-    placeButton (top, back);
-    top.removeFromLeft (6);
-    place (top, power, 56, true);
+    place (top, previousPreset, 28);
+    placeButton (top, presets);
+    place (top, nextPreset, 28);
+    place (top, power, 28, true);
     place (top, *mix, 170, true);
-    top.removeFromRight (8);
-    place (top, nextPreset, 28, true);
-    place (top, presets, getButtonWidth (presets.getButtonText()), true);
-    place (top, previousPreset, 28, true);
-    headline = top;
     area.removeFromTop (6);
 
     auto row = area.removeFromTop (30);
@@ -1085,8 +1075,8 @@ void ShaperView::resized()
     auto side = area.removeFromRight (juce::jlimit (340, 480, area.getWidth() * 36 / 100));
     area.removeFromRight (14);
     row = side.removeFromTop (28);
+    place (row, unitPower, 28, true);
     place (row, remove, getButtonWidth (remove.getButtonText()), true);
-    place (row, unitPower, 56, true);
     for (auto& tab : bandTabs)
         if (tab.isVisible())
             place (row, tab, 50);

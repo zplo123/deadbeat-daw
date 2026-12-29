@@ -5,7 +5,7 @@ namespace deadbeat
 
 namespace
 {
-    constexpr int headWidth = 212, sectionHeight = 24, rowHeight = 52, headerHeight = 74;
+    constexpr int headWidth = 240, sectionHeight = 24, rowHeight = 52, toolRow = 40, oneRow = 1080;
 }
 
 //==============================================================================
@@ -21,8 +21,8 @@ public:
             bar->addListener (this);
             addChildComponent (*bar);
         }
+        addTrack.getProperties().set ("go", true);
         setUpButton (*this, addTrack, "Add a drum machine, a synth or an audio track", [this] { view.onAddTrack (addTrack); });
-        addTrack.setColour (juce::TextButton::buttonColourId, theme::blood);
     }
 
     void refresh()
@@ -90,19 +90,19 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (theme::ink);
+        g.setColour (theme::back);
         g.fillRect (lanes);
         for (int i = 0; i < getNumTracks(); ++i)
             if (view.song.tracks[(size_t) i].id == view.chosenTrack)
             {
-                g.setColour (theme::pane);
+                g.setColour (theme::back.interpolatedWith (theme::ink, 0.06f));
                 g.fillRect (lanes.toFloat().getIntersection (getRowArea (i - firstRow)));
             }
 
         // The part that loops
         if (view.loopLength > 0)
         {
-            g.setColour (theme::blood);
+            g.setColour (theme::accent);
             g.fillRect (juce::Rectangle<float>::leftTopRightBottom (toX (view.loopStart), (float) ruler.getY(), toX (view.loopStart + view.loopLength), (float) ruler.getBottom()).getIntersection (ruler.toFloat()));
         }
 
@@ -111,21 +111,22 @@ public:
             const auto x = toX (bar * stepsPerBar);
             if (x < (float) lanes.getX() - 1.0f)
                 continue;
-            g.setColour (bar % 4 == 0 ? juce::Colour (0xff4d2a2e) : juce::Colour (0xff201315));
+            g.setColour (bar % 4 == 0 ? theme::low : theme::dim);
             g.fillRect (x, (float) lanes.getY(), bar % 4 == 0 ? 1.5f : 1.0f, (float) lanes.getHeight());
             if (bar % (barsShown > 64 ? 8 : 4) == 0 || barsShown <= 16)
             {
-                g.setColour (theme::bone);
+                const auto inLoop = view.loopLength > 0 && bar * stepsPerBar >= view.loopStart && bar * stepsPerBar < view.loopStart + view.loopLength;
+                g.setColour (inLoop ? theme::onAccent : theme::mid);
                 g.setFont (theme::typed (14.5f));
                 if (x < (float) lanes.getRight() - 20.0f)
                     g.drawText (juce::String (bar + 1), ruler.withX ((int) x + 1).withWidth (44), juce::Justification::centredLeft);
             }
         }
 
-        g.setColour (theme::rule);
+        g.setColour (theme::low);
         for (int row = 1; row <= getNumTracks() - firstRow && rowTop (row) <= (float) lanes.getBottom(); ++row)
             g.fillRect (0.0f, rowTop (row) - 1.0f, (float) lanes.getRight(), 1.0f);
-        g.setColour (theme::edge);
+        g.setColour (theme::low);
         g.fillRect (0, lanes.getY() - 1, lanes.getRight(), 1);
 
         paintSections (g);
@@ -134,7 +135,6 @@ public:
             const juce::Graphics::ScopedSaveState state (g);
             g.reduceClipRegion (lanes);
             const auto visible = g.getClipBounds().toFloat();
-            paintEmptyTracks (g);
             for (const auto& clip : view.song.clips)
                 if (const auto area = getArea (clip); area.intersects (visible))
                     if (const auto* pattern = view.song.find (clip.pattern))
@@ -143,42 +143,35 @@ public:
             if (const auto* choice = view.picker.getPicked(); ghost.track != 0 && choice != nullptr)
             {
                 const auto area = getArea (ghost);
-                g.setColour (theme::bone.withAlpha (0.12f));
-                g.fillRect (area);
-                g.setColour (theme::bone.withAlpha (0.7f));
-                g.drawRect (area, 1.5f);
+                g.setColour (theme::ink.withAlpha (0.12f));
+                g.fillRoundedRectangle (area, theme::round (area, 5.0f));
+                g.setColour (theme::accent);
+                g.drawRoundedRectangle (area.reduced (0.75f), theme::round (area, 5.0f), 1.5f);
                 g.setFont (theme::heading (16.0f));
-                g.drawText ("Paste " + choice->name, area.reduced (6.0f, 3.0f), juce::Justification::topLeft);
+                g.drawText (choice->name, area.reduced (6.0f, 3.0f), juce::Justification::topLeft);
             }
 
             if (view.takeStep >= 0)
             {
                 const auto area = getTakeArea();
-                g.setColour (theme::red);
-                g.fillRect (area);
-                g.setColour (theme::ink);
-                g.setFont (theme::heading (18.0f));
-                g.drawText ("Recording", area.withTrimmedLeft (7.0f), juce::Justification::centredLeft);
-            }
-
-            if (view.song.tracks.empty())
-            {
-                g.setColour (theme::bone);
-                g.setFont (theme::heading (22.0f));
-                g.drawText ("Press + Add track to start", lanes, juce::Justification::centred);
+                theme::drawBlock (g, area, theme::accent, theme::accent);
+                theme::drawIcon (g, "record", area.withTrimmedLeft (8.0f).withWidth (14.0f), theme::onAccent);
             }
         }
 
         if (drag == Drag::box)
         {
-            g.setColour (juce::Colours::white.withAlpha (0.1f));
+            g.setColour (theme::ink.withAlpha (0.1f));
             g.fillRect (box);
-            g.setColour (juce::Colours::white);
+            g.setColour (theme::ink);
             g.drawRect (box, 1.0f);
         }
 
-        g.setColour (juce::Colours::white);
+        // Edged, or it would be lost over a chosen clip
+        g.setColour (theme::back);
         g.fillRect (getHeadArea());
+        g.setColour (theme::isMachine() ? theme::ink : theme::accent);         // drum clips are red there
+        g.fillRect (getHeadArea().reduced (1, 0));
     }
 
     //==============================================================================
@@ -226,6 +219,8 @@ public:
             sectionHeld = sectionAt (e.position.x);
             if (e.mods.isPopupMenu())
                 return showSectionMenu (e.position.x);
+            if (view.song.sections.empty() && e.getNumberOfClicks() == 1 && at.x < sections.getX() + addSectionWidth)
+                return addSection (firstStep / stepsPerBar);
             if (sectionHeld >= 0)
                 view.onSeek (view.song.sections[(size_t) sectionHeld].bar * stepsPerBar);
             return;
@@ -522,8 +517,15 @@ private:
             setTooltip ("Click to open the synth or drum machine itself. Double-click a clip for its notes or beat. Right-click to rename, move or remove it");
             setUpButton (*this, mute, "Mute", [this] { toggle (true); });
             setUpButton (*this, solo, "Solo: hear only this", [this] { toggle (false); });
-            setUpButton (*this, more, "Rename, move or remove this track", [this] { line.view.onTrackMenu (track.id, more); });
-            mute.setColour (juce::TextButton::buttonOnColourId, theme::red);
+            setUpButton (*this, more, "Rename, duplicate, move or remove this track", [this] { line.view.onTrackMenu (track.id, more); });
+            setUpButton (*this, rename, {}, [this] { line.view.onRenameTrack (track.id, *this); });
+            theme::setIcon (rename, "edit");
+            rename.setVisible (false);
+            theme::setKind ({ &mute }, theme::Key::mute);
+            theme::setKind ({ &solo }, theme::Key::solo);
+            theme::setKind ({ &more, &rename }, theme::Key::name);
+            for (auto* b : { &mute, &solo, &more, &rename })      // so the pencil stays while the mouse is over them
+                b->addMouseListener (this, false);
         }
 
         void show (const Track& t)
@@ -535,6 +537,7 @@ private:
             mute.setTitle ("Mute " + t.name + " track");
             solo.setTitle ("Solo " + t.name + " track");
             more.setTitle ("More for " + t.name);
+            rename.setTitle ("Rename " + t.name);
             mute.setToggleState (channel < 0 ? t.off : strip.mute, juce::dontSendNotification);
             solo.setToggleState (channel >= 0 && strip.solo, juce::dontSendNotification);
             solo.setVisible (channel >= 0);
@@ -544,42 +547,51 @@ private:
         void paint (juce::Graphics& g) override
         {
             const auto chosen = line.view.chosenTrack == track.id;
-            g.fillAll (chosen ? theme::oxblood : isMouseOver() ? theme::deep : theme::pane);
-            g.setColour (getTrackColour (tracks::getChannel (track)));
-            g.fillRect (getLocalBounds().removeFromLeft (6));
-            auto area = getLocalBounds().withTrimmedLeft (14).withRight (mute.getX() - 4).reduced (0, 6);
-            constexpr std::array<const char*, 4> kinds { "Drum machine", "", "Audio", "Automation" };
-            const auto kind = track.kind == Pattern::Kind::notes ? line.view.project.synths[(size_t) track.slot].name : juce::String (kinds[(size_t) track.kind]);
-            g.setColour (theme::faded);
-            g.setFont (theme::typed (11.5f));
-            g.drawText (kind, area.removeFromBottom (15), juce::Justification::centredLeft);
-            g.setColour (line.view.isHeard (track) ? theme::bone : theme::faded);
-            g.setFont (theme::heading (19.0f));
+            const auto heard = line.view.isHeard (track);
+            const auto block = getLocalBounds().toFloat().reduced (0.0f, 1.0f);
+            const auto words = theme::drawKey (g, theme::Key::name, block.withRight ((float) mute.getX() - 5.0f), chosen, isMouseOver());
+            auto area = getLocalBounds().withTrimmedLeft (12).withRight ((rename.isVisible() ? rename.getX() : mute.getX() - 5) - 4).reduced (0, 7);
+            if (track.kind == Pattern::Kind::notes)
+            {
+                // The patch it plays
+                g.setColour (chosen ? words : theme::mid);
+                g.setFont (theme::typed (11.5f));
+                g.drawText (line.view.project.synths[(size_t) track.slot].name, area.removeFromBottom (15), juce::Justification::centredLeft);
+            }
+            g.setColour (heard ? words : chosen ? words.withAlpha (0.6f) : theme::mid);
+            g.setFont (theme::heading (17.5f));
             g.drawFittedText (track.name, area, juce::Justification::centredLeft, 1, 0.7f);
         }
 
         void resized() override
         {
-            auto area = getLocalBounds().withHeight (rowHeight - 1).withTrimmedRight (4);
-            const auto place = [&area] (juce::Component& c, int width) { c.setBounds (area.removeFromRight (width).withSizeKeepingCentre (width, 26)); area.removeFromRight (3); };
-            place (more, 26);
-            place (solo, 24);
-            place (mute, 24);
+            auto area = getLocalBounds().withHeight (rowHeight - 1).withTrimmedRight (6);
+            const auto place = [&area] (juce::Component& c, int width) { c.setBounds (area.removeFromRight (width).withSizeKeepingCentre (width, 30)); area.removeFromRight (3); };
+            place (more, 30);
+            place (solo, 30);
+            place (mute, 30);
+            place (rename, 28);
         }
 
-        void mouseEnter (const juce::MouseEvent&) override    { repaint(); }
-        void mouseExit (const juce::MouseEvent&) override     { repaint(); }
+        // Its pencil is only there while the mouse is, so the name has the room the rest of the time
+        void mouseEnter (const juce::MouseEvent&) override    { setPencil (true); }
+        void mouseExit (const juce::MouseEvent&) override     { setPencil (isMouseOver (true)); }
+        void setPencil (bool on)
+        {
+            rename.setVisible (on);
+            repaint();
+        }
 
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (e.mods.isPopupMenu())
+            if (e.eventComponent == this && e.mods.isPopupMenu())
                 line.view.onTrackMenu (track.id, more);
         }
 
         // On the way up, so the press doesn't bring the playlist back in front of what it opens
         void mouseUp (const juce::MouseEvent& e) override
         {
-            if (! e.mods.isPopupMenu() && getLocalBounds().contains (e.getPosition()))
+            if (e.eventComponent == this && ! e.mods.isPopupMenu() && getLocalBounds().contains (e.getPosition()))
                 line.view.onOpenTrack (track.id);
         }
 
@@ -607,7 +619,7 @@ private:
 
         Timeline& line;
         Track track;
-        juce::TextButton mute { "M" }, solo { "S" }, more { "..." };
+        juce::TextButton mute { "M" }, solo { "S" }, more { "..." }, rename;
     };
 
     int getBarsAvailable() const       { return juce::jmin ((int) Song::maxBars, juce::jmax (barsShown, view.song.getEnd (true) / stepsPerBar + 17)); }
@@ -645,7 +657,7 @@ private:
     {
         const auto x = (int) toX (view.head);
         return view.head < 0.0 || x < lanes.getX() || x > lanes.getRight() ? juce::Rectangle<int>()
-                                                                          : juce::Rectangle<int> (x, ruler.getY(), 3, lanes.getBottom() - ruler.getY());
+                                                                          : juce::Rectangle<int> (x - 1, ruler.getY(), 5, lanes.getBottom() - ruler.getY());
     }
 
     const Clip* clipAt (juce::Point<float> at) const
@@ -680,7 +692,6 @@ private:
 
     void paintClip (juce::Graphics& g, juce::Rectangle<float> area, const Clip& clip, const Pattern& pattern) const
     {
-        const auto colours = getColours (pattern);
         const auto* track = view.song.findTrack (clip.track);
         // A sound sent to another channel is heard whenever that one is
         const auto* through = track;
@@ -690,48 +701,28 @@ private:
                     through = &t;
         const auto fade = through != nullptr && view.isHeard (*through) && ! clip.muted ? 1.0f : 0.4f;
         const auto chosen = view.marked.contains (clip.id);
-        g.setColour ((chosen ? colours.fill.brighter (0.25f) : colours.fill).withMultipliedAlpha (fade));
-        g.fillRect (area);
-        g.setColour (chosen ? juce::Colours::white : colours.edge.withMultipliedAlpha (fade));
-        g.drawRect (area, chosen ? 3.0f : 1.5f);
+        const auto colours = getColours (pattern.kind, chosen);
+        const auto words = fade < 1.0f && theme::isMachine() ? theme::ink.withAlpha (0.55f) : colours.ink.withMultipliedAlpha (fade);     // a light clip goes dark when it's silent
+        fillPattern (g, area, pattern.kind, chosen, 5.0f, fade);
 
         const juce::Graphics::ScopedSaveState state (g);
         g.reduceClipRegion (area.reduced (2.0f).getSmallestIntegerContainer());
         auto inside = area.reduced (0.0f, 3.0f);
-        g.setColour (colours.ink.withMultipliedAlpha (fade));
+        g.setColour (words);
         g.setFont (theme::heading (16.0f));
         auto name = (pattern.name.isNotEmpty() || track == nullptr ? pattern.name : track->name) + (through != track ? " > " + through->name : juce::String());
         if (pattern.kind == Pattern::Kind::audio && pattern.audio.stretch != 1.0)
             name << "  " << juce::roundToInt (pattern.audio.stretch * 100.0) << "%";
-        auto top = inside.removeFromTop (17.0f).withTrimmedLeft (6.0f);
+        auto top = inside.removeFromTop (17.0f).withTrimmedLeft (8.0f);
         if (const auto menu = pattern.kind == Pattern::Kind::audio ? getMenuArea (area) : juce::Rectangle<float>(); ! menu.isEmpty())
         {
-            const auto arrow = menu.getCentre();
-            juce::Path triangle;
-            triangle.addTriangle (arrow.translated (-5.0f, -3.0f), arrow.translated (5.0f, -3.0f), arrow.translated (0.0f, 4.0f));
-            g.fillPath (triangle);
+            theme::drawIcon (g, "down", menu.withSizeKeepingCentre (12.0f, 12.0f), words);
             top.setLeft (menu.getRight() + 2.0f);
         }
         g.drawText (clip.muted ? name + " (muted)" : name, top, juce::Justification::centredLeft);
         // All of its steps, even where the first or last is partly cut off
         inside = juce::Rectangle<float>::leftTopRightBottom (toX (clip.start) + 1.0f, inside.getY(), toX (clip.getEnd()) - 1.0f, inside.getBottom());
-        drawPattern (g, inside.withTrimmedTop (1.0f), pattern, clip.length, colours.ink.withMultipliedAlpha (fade), clip.offset, view.look);
-    }
-
-    // Says what an empty one is for
-    void paintEmptyTracks (juce::Graphics& g) const
-    {
-        g.setColour (theme::faded);
-        g.setFont (theme::heading (17.0f));
-        for (int i = firstRow; i < getNumTracks(); ++i)
-        {
-            const auto& t = view.song.tracks[(size_t) i];
-            if (t.id == view.takeTrack && view.takeStep >= 0)
-                continue;
-            if (std::none_of (view.song.clips.begin(), view.song.clips.end(), [&] (const Clip& c) { return c.track == t.id; }))
-                g.drawText (t.kind == Pattern::Kind::audio ? "Drop a sound here, or press Record" : "Click here to start a clip",
-                            getRowArea (i - firstRow).withTrimmedLeft (12.0f), juce::Justification::centredLeft);
-        }
+        drawPattern (g, inside.withTrimmedTop (1.0f), pattern, clip.length, words, clip.offset, view.look);
     }
 
     //==============================================================================
@@ -749,14 +740,15 @@ private:
         const auto& all = view.song.sections;
         const juce::Graphics::ScopedSaveState state (g);
         g.reduceClipRegion (sections);
-        g.setColour (theme::deep);
+        g.setColour (theme::plate);
         g.fillRect (sections);
-        g.setFont (theme::heading (18.0f));
+        g.setFont (theme::heading (16.0f));
 
         if (all.empty())
         {
-            g.setColour (theme::faded);
-            g.drawText ("Double-click here to name a part of the song, like the hook", sections.withTrimmedLeft (8), juce::Justification::centredLeft);
+            g.setColour (theme::mid);
+            g.setFont (theme::heading (15.0f));
+            g.drawText ("+ Section", sections.withTrimmedLeft (8), juce::Justification::centredLeft);
         }
 
         for (size_t i = 0; i < all.size(); ++i)
@@ -764,14 +756,12 @@ private:
             const auto from = toX (all[i].bar * stepsPerBar), to = i + 1 < all.size() ? toX (all[i + 1].bar * stepsPerBar) : (float) sections.getRight();
             const juce::Rectangle<float> area (from, (float) sections.getY(), to - from, (float) sectionHeight);
             const auto current = view.head >= all[i].bar * stepsPerBar && (i + 1 == all.size() || view.head < all[i + 1].bar * stepsPerBar);
-            g.setColour (current ? theme::blood : theme::deep);
-            g.fillRect (area);
-            g.setColour (theme::redText);
-            g.fillRect (area.withWidth (3.0f));
-            g.setColour (theme::bone);
+            g.setColour (theme::drawKey (g, theme::Key::name, area.withTrimmedRight (2.0f).reduced (0.0f, 1.0f), current, false));
             g.drawText (all[i].name, area.withTrimmedLeft (9.0f), juce::Justification::centredLeft);
         }
     }
+
+    static constexpr int addSectionWidth = 74;
 
     void addSection (int bar)
     {
@@ -845,8 +835,11 @@ private:
 PlaylistView::PlaylistView() : timeline (std::make_unique<Timeline> (*this))
 {
     setTitle ("Playlist");
-    for (size_t i = 0; i < snaps.size(); ++i)
-        setUpButton (*this, snaps[i], i == 0 ? "The ends of recordings go anywhere, and everything else moves by steps. Holding Alt does the same" : "Clips line up to this. Hold Alt while dragging to ignore it", [this, i] { snap = lengths[i]; refresh(); });
+    snaps.setTitle ("Snap");
+    snaps.addItemList ({ "Snap: off", "Snap: step", "Snap: beat", "Snap: bar", "Snap: 4 bars" }, 1);
+    snaps.setWantsKeyboardFocus (false);
+    snaps.onChange = [this] { snap = lengths[(size_t) (snaps.getSelectedId() - 1)]; refresh(); };
+    addAndMakeVisible (snaps);
     setUpButton (*this, duplicate, "Copies what's highlighted to just after itself (Ctrl+B). Shift+drag copies it anywhere, and Ctrl+C, X and V work too", [this] { duplicateSelected(); });
     setUpButton (*this, split, "Cuts what's highlighted where the playhead is", [this] { splitSelected(); });
     setUpButton (*this, mute, "Silences just these clips, or brings them back", [this] { muteSelected(); });
@@ -876,10 +869,7 @@ PlaylistView::PlaylistView() : timeline (std::make_unique<Timeline> (*this))
         setUpButton (*this, ends[i], says[i], [this, i] { useEdges (edges == (int) i ? (int) extend : (int) i); });
         ends[i].setTitle ("Drag ends to " + ends[i].getButtonText().toLowerCase());
     }
-    snaps[0].setTitle ("No snap");
-    snaps[1].setTitle ("Snap to steps");
-    snaps[2].setTitle ("Snap to beats");
-    snaps[3].setTitle ("Snap to bars");
+    theme::setKind ({ &mute, &lock, &clean, &ends[0], &ends[1], &ends[2] }, theme::Key::toggle);
     picker.onPick = [this] { picker.setProject (project, look); explain ({}); };
     picker.onRename = [this] (const Pattern& like, const juce::String& name)
     {
@@ -925,20 +915,19 @@ void PlaylistView::setLoop (int step, int length)
 
 void PlaylistView::refresh()
 {
-    for (size_t i = 0; i < snaps.size(); ++i)
-        snaps[i].setToggleState (snap == lengths[i], juce::dontSendNotification);
+    for (size_t i = 0; i < lengths.size(); ++i)
+        if (snap == lengths[i])
+            snaps.setSelectedId ((int) i + 1, juce::dontSendNotification);
 
     for (size_t i = 0; i < ends.size(); ++i)
         ends[i].setToggleState (edges == (int) i, juce::dontSendNotification);
 
     const auto* clip = marked.empty() ? nullptr : song.findClip (marked.contains (selected) ? selected : *marked.begin());
     const auto* pattern = clip != nullptr ? song.find (clip->pattern) : nullptr;
-    const auto* track = clip != nullptr ? song.findTrack (clip->track) : nullptr;
-    chosenText = pattern != nullptr && track != nullptr ? (pattern->name.isNotEmpty() ? pattern->name : track->name) + ", bar " + juce::String (clip->start / stepsPerBar + 1) : juce::String();
-    if (marked.size() > 1)
-        chosenText = juce::String (marked.size()) + " clips";
+    message.clear();
+    // What can be done to a clip only shows once one is highlighted
     for (auto* button : { &duplicate, &split, &mute, &remove, &join })
-        button->setEnabled (pattern != nullptr);
+        button->setVisible (pattern != nullptr);
     auto anySound = false, allLocked = true, allClean = true;
     auto most = 0.0;
     for (const auto id : marked)
@@ -949,16 +938,14 @@ void PlaylistView::refresh()
             allClean = allClean && p->audio.clean > 0.0;
             most = juce::jmax (most, p->audio.clean);
         }
-    lock.setEnabled (anySound);
-    clean.setEnabled (anySound);
-    amount.setEnabled (anySound);
-    amount.setAlpha (anySound ? 1.0f : 0.4f);
+    for (auto* c : std::initializer_list<juce::Component*> { &lock, &clean, &amount })
+        c->setVisible (anySound);
     amount.setValue (most, juce::dontSendNotification);
-    amount.getProperties().set ("letter", juce::String (juce::roundToInt (most * 100.0)));
-    amount.repaint();
+    amountText = juce::String (juce::roundToInt (most * 100.0)) + "%";
     lock.setToggleState (anySound && allLocked, juce::dontSendNotification);
     clean.setToggleState (anySound && allClean, juce::dontSendNotification);
     mute.setToggleState (clip != nullptr && clip->muted, juce::dontSendNotification);
+    placeActions();
     repaint();
     timeline->refresh();
 }
@@ -982,12 +969,10 @@ void PlaylistView::setEdges (int how)
     refresh();
 }
 
-// In place of what's selected, until something else is
 void PlaylistView::explain (const juce::String& why)
 {
     refresh();
-    if (why.isNotEmpty())
-        chosenText = why;
+    message = why;
 }
 
 void PlaylistView::reveal (std::uint32_t id)    { timeline->reveal (id); }
@@ -1113,8 +1098,8 @@ void PlaylistView::showSoundMenu (std::uint32_t id)
     };
 
     juce::PopupMenu menu, noise;
-    menu.addSectionHeader ("Stretch: " + juce::String (juce::roundToInt (audio.stretch * 100.0)) + "%");
-    menu.addItem ("Stretch by dragging its ends", true, edges == stretch, [this] { useEdges (edges == stretch ? extend : stretch); });
+    menu.addSectionHeader ("Stretch " + juce::String (juce::roundToInt (audio.stretch * 100.0)) + "%");
+    menu.addItem ("Drag to stretch", true, edges == stretch, [this] { useEdges (edges == stretch ? extend : stretch); });
     menu.addItem ("Twice as long", times (2.0));
     menu.addItem ("Half as long", times (0.5));
     menu.addItem ("Fit to whole bars", toBars);
@@ -1177,45 +1162,51 @@ bool PlaylistView::handleKey (const juce::KeyPress& key)
 
 void PlaylistView::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::pane);
-    g.setColour (theme::rule);
-    g.drawRect (getLocalBounds());
-    g.setColour (theme::bone);
-    g.setFont (theme::heading (18.0f));
-    g.drawText ("Snap", snapLabel, juce::Justification::centredLeft);
-    g.drawText ("Drag ends to", endsLabel, juce::Justification::centredLeft);
-    g.setFont (theme::typed (14.0f));
-    g.drawText (chosenText, nameArea, juce::Justification::centredRight);
+    g.fillAll (theme::plate);
+    g.setFont (theme::typed (13.0f));
+    if (amount.isVisible())
+    {
+        g.setColour (theme::mid);
+        g.drawText (amountText, amountLabel, juce::Justification::centredLeft);
+    }
+    g.setColour (theme::accent);
+    g.drawText (message, nameArea, juce::Justification::centredRight);
 }
 
 void PlaylistView::resized()
 {
     auto area = getLocalBounds();
-    auto under = area.removeFromTop (headerHeight).reduced (14, 6);
-    auto top = under.removeFromTop (28);
-    under.removeFromTop (6);
-    const auto place = [] (juce::Rectangle<int>& row, juce::TextButton& b)
-    {
-        b.setBounds (row.removeFromLeft (getButtonWidth (b.getButtonText())));
-        row.removeFromLeft (4);
-    };
-    snapLabel = top.removeFromLeft (40);
-    for (auto& s : snaps)
-        place (top, s);
-    top.removeFromLeft (14);
-    endsLabel = top.removeFromLeft (92);
+    auto top = area.removeFromTop (toolRow).reduced (12, 6);
+    snaps.setBounds (top.removeFromLeft (116));
+    top.removeFromLeft (12);
     for (auto& e : ends)
-        place (top, e);
-    for (auto* b : { &duplicate, &split, &mute, &remove, &lock, &clean })
-        place (under, *b);
-    amount.setBounds (under.removeFromLeft (32).withSizeKeepingCentre (32, 32));
-    under.removeFromLeft (4);
-    place (under, join);
-    nameArea = under.withTrimmedLeft (6);
+        e.setBounds (top.removeFromLeft (getButtonWidth (e.getButtonText())).withTrimmedRight (2));
+    top.removeFromLeft (16);
+    // Below, if they don't fit beside
+    actions = getWidth() >= oneRow ? top : area.removeFromTop (toolRow - 6).withTrimmedBottom (6).reduced (12, 0);
+    placeActions();
     area.removeFromLeft (8);
     picker.setBounds (area.removeFromLeft (PatternPicker::width).withTrimmedBottom (6));
     area.removeFromLeft (8);
     timeline->setBounds (area.withTrimmedRight (6).withTrimmedBottom (6));
+}
+
+// Only the ones that show, side by side
+void PlaylistView::placeActions()
+{
+    auto row = actions;
+    for (auto* b : { &duplicate, &split, &mute, &remove, &join, &lock, &clean })
+        if (b->isVisible())
+        {
+            b->setBounds (row.removeFromLeft (getButtonWidth (b->getButtonText())));
+            row.removeFromLeft (4);
+        }
+    if (amount.isVisible())
+    {
+        amount.setBounds (row.removeFromLeft (30).withSizeKeepingCentre (30, 30));
+        amountLabel = row.removeFromLeft (40).withTrimmedLeft (4);
+    }
+    nameArea = row.withTrimmedLeft (6);
 }
 
 } // namespace deadbeat

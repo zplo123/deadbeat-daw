@@ -100,12 +100,17 @@ MixerPlanPtr MixerPlanner::make (const MixerSettings& newSettings)
 
     const auto find = [&] (std::uint32_t id) -> const MixerPlan::Slot*
     {
+        const MixerPlan::Slot* fading = nullptr;               // only if there isn't one that's staying
         if (previous != nullptr)
             for (const auto& track : previous->tracks)
                 for (const auto& slot : track.slots)
                     if (slot.id == id)
-                        return &slot;
-        return nullptr;
+                    {
+                        if (! slot.leaving)
+                            return &slot;
+                        fading = &slot;
+                    }
+        return fading;
     };
 
     for (int t = 0; t < tracks::count; ++t)
@@ -139,8 +144,8 @@ MixerPlanPtr MixerPlanner::make (const MixerSettings& newSettings)
         for (const auto& e : from.effects)
         {
             const auto* old = find (e.id);
-            const auto reuse = old != nullptr && old->effect->type == e.type;
-            to.slots.push_back ({ reuse ? old->effect : Effect::create (e.type, rate), e.values, e.on, e.id, false, e.rack });
+            const auto reuse = old != nullptr && old->effect->type == e.type && old->effect->fits (e.values);
+            to.slots.push_back ({ reuse ? old->effect : Effect::create (e, rate), e.values, e.on, e.id, false, e.rack });
             to.slots.back().effect->makeRoom (e.rack.get());
         }
     }
@@ -151,9 +156,9 @@ MixerPlanPtr MixerPlanner::make (const MixerSettings& newSettings)
             std::shared_ptr<Effect> effect;
             if (previous != nullptr)
                 for (const auto& slot : previous->live[a])
-                    if (slot.id == e.id && slot.effect->type == e.type)
+                    if (slot.id == e.id && slot.effect->type == e.type && slot.effect->fits (e.values))
                         effect = slot.effect;
-            plan->live[a].push_back ({ effect != nullptr ? effect : Effect::create (e.type, rate, true), e.values, e.on, e.id, false, e.rack });
+            plan->live[a].push_back ({ effect != nullptr ? effect : Effect::create (e, rate, true), e.values, e.on, e.id, false, e.rack });
             plan->live[a].back().effect->makeRoom (e.rack.get());
         }
 
@@ -213,14 +218,32 @@ float MixerPlanner::takeReduction (std::uint32_t id)
     return 0.0f;
 }
 
-std::shared_ptr<const ShaperScope> MixerPlanner::getScope (std::uint32_t id) const
+std::shared_ptr<Effect> MixerPlanner::find (std::uint32_t id) const
 {
     if (! kept.empty())
         for (const auto& track : kept.back()->tracks)
             for (const auto& slot : track.slots)
-                if (slot.id == id)
-                    return { slot.effect, slot.effect->getScope() };
+                if (slot.id == id && ! slot.leaving)
+                    return slot.effect;
     return nullptr;
+}
+
+std::shared_ptr<const ShaperScope> MixerPlanner::getScope (std::uint32_t id) const
+{
+    const auto effect = find (id);
+    return { effect, effect != nullptr ? effect->getScope() : nullptr };
+}
+
+std::shared_ptr<const LoudnessScope> MixerPlanner::getLoudness (std::uint32_t id) const
+{
+    const auto effect = find (id);
+    return { effect, effect != nullptr ? effect->getLoudness() : nullptr };
+}
+
+std::shared_ptr<const SoundScope> MixerPlanner::getSound (std::uint32_t id) const
+{
+    const auto effect = find (id);
+    return { effect, effect != nullptr ? effect->getSound() : nullptr };
 }
 
 //==============================================================================
@@ -229,7 +252,7 @@ void Mixer::prepare (double sampleRate)
     rate = sampleRate;
     quietFor.fill (1 << 30);
     clean.fill (false);
-    const auto longest = (int) (0.3 * sampleRate);      // a full track of Auto-tunes is 0.2
+    const auto longest = (int) (2.2 * sampleRate);      // a full track of linear phase EQs is 1.1, and a synth can have 0.9 of its own
 
     for (size_t t = 0; t < channels.size(); ++t)
     {
@@ -472,6 +495,7 @@ void Mixer::runSlots (const std::vector<MixerPlan::Slot>& slots, juce::AudioBuff
                     values[(size_t) m.param] = params[(size_t) m.param].toValue (m.position);
         }
         slot.effect->songKey = songKey;
+        slot.effect->playedNote = noteNow;
         slot.effect->shaper = slot.rack.settings.get();
         for (size_t k = 0; k < numNewKicks; ++k)
             slot.effect->hitKick (newKicks[k] + late);
@@ -485,6 +509,7 @@ void Mixer::runSlots (const std::vector<MixerPlan::Slot>& slots, juce::AudioBuff
 void Mixer::runLive (int numSamples, double bpm, double beat)
 {
     const auto t = (size_t) liveTrack;
+    noteNow = -1.0f;
     runSlots (plan->live[t - (size_t) tracks::firstAudio], live, numSamples, bpm, beat, true, 0);
 
     const auto& channel = channels[t];
@@ -512,6 +537,7 @@ void Mixer::runLive (int numSamples, double bpm, double beat)
 void Mixer::runEffects (int track, int numSamples, double bpm, double beat)
 {
     auto& buffer = buffers[(size_t) track];
+    noteNow = played[(size_t) track];
     if (plan != nullptr)
         runSlots (plan->tracks[(size_t) track].slots, buffer, numSamples, bpm, beat, false, tracks::isSource (track) ? 0 : kickDelay);
 

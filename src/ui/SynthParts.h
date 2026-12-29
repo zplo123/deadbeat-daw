@@ -28,6 +28,7 @@ struct SynthFace
 };
 
 // A knob with its name and value. A ring outside it shows how far links can move it, and a dot where it is right now.
+// Each link has a badge at a corner of the knob: drag it to change how much, right-click it to remove it.
 class SynthKnob final : public juce::Slider
 {
 public:
@@ -43,13 +44,27 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::String getTextFromValue (double) override;
+
+    static constexpr int maxBadges = 4;              // any more are only in the matrix
+    juce::Rectangle<float> getBadge (int place) const;
 
 private:
     SynthFace& face;
+    std::vector<int> getLinks() const;               // the ones with badges, as places in the patch's list
+    int findBadge (juce::Point<float>) const;        // the link under there, or -1
+    void setAmount (int link, float);
+    void point (int link);
+
     int index;
     bool linking = false;
     float shown = -1.0f;
+    int pointed = -1, held = -1;                     // links whose badges are under the mouse and being dragged
+    float amount = 0.0f, lastY = 0.0f;
 };
 
 // An oscillator's wavetable, drawn as a stack of waves with the current one in white. Dragging moves through the table.
@@ -57,6 +72,7 @@ class WavePicture final : public juce::Component
 {
 public:
     WavePicture (SynthFace&, int osc);
+    void lookAndFeelChanged() override    { stack = {}; repaint(); }
     void refresh();
     void animate();
     void paint (juce::Graphics&) override;

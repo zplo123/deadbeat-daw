@@ -1,10 +1,25 @@
 # Deadbeat DAW
 
-A music studio for Windows: playlist, piano roll, drum machine, wavetable synth, vocal recording and a full mixer.
+A free, open source music studio for Windows, written in C++.
 
-Download: https://zplo123.github.io/#daw
+![Deadbeat's playlist](docs/playlist.webp)
 
-No drum samples are included. Click a drum in Deadbeat and choose your samples folder.
+**[Download](https://github.com/zplo123/deadbeat-daw/releases/latest)** · **[Website](https://zplo123.github.io)**
+
+It's a work in progress, and it's built with AI. Found a bug or have an idea? [Open an issue](https://github.com/zplo123/deadbeat-daw/issues).
+
+## What's in it
+
+- **Playlist** with clips you can loop, stretch, split and consolidate
+- **Drum machine** with triplets, rolls, swing and patterns by genre
+- **Wavetable synth** with a mod matrix, comb filters, graintables and its own effects
+- **Piano roll** that can write chords, basslines and melodies in your key
+- **Recording** with ASIO, a measured latency reading, noise removal and auto-tune
+- **Mixer** with sends, sidechain, a dynamic EQ, a loudness meter and more than 30 effects
+- **Ask Deadbeat**, a tiny assistant that works offline
+- **Stream mirror** for sending your sound to OBS or Discord
+
+No drum samples are included. Click a drum and choose the folder your samples are in.
 
 ## Build it
 
@@ -12,14 +27,22 @@ You need Windows 10 or 11, Git, and Visual Studio 2022 or newer with the C++ wor
 
     .\build.ps1 -Run
 
-The first build downloads JUCE 8.0.15, unless there is already a copy in `%USERPROFILE%\.deadbeat-dev\JUCE`. The script also runs the tests.
+The first build downloads JUCE 8.0.15, unless there's already a copy in `%USERPROFILE%\.deadbeat-dev\JUCE`. The script also runs the tests.
 
-## Licence
+| Folder | What's there |
+|---|---|
+| `src/engine` | sound: synth, drums, effects, mixer, recording, projects |
+| `src/ui` | every window and control |
+| `src/assistant` | Ask Deadbeat |
+| `tests` | tests for the sound and the windows |
+
+## License
 
 Copyright (C) 2026 Zplo
 
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3, as published by the Free Software Foundation. It comes with no warranty. See `LICENSE`.
+Deadbeat is free software under the [GNU Affero General Public License, version 3](LICENSE). You can use, change and share it, as long as you share your source code under the same license. It comes with no warranty.
 
-Built with [JUCE](https://juce.com) (AGPLv3), which includes the Steinberg ASIO SDK (used here under GPLv3).
+- [JUCE](https://juce.com), used under AGPLv3, includes the Steinberg ASIO SDK, used under GPLv3.
+- The fonts have their own licenses, in [assets/fonts/LICENSES.txt](assets/fonts/LICENSES.txt).
 
-ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+ASIO is a registered trademark of Steinberg Media Technologies GmbH. Deadbeat isn't connected to or endorsed by the makers of any other music software.

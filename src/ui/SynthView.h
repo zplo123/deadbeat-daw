@@ -2,6 +2,7 @@
 
 #include "PatternArt.h"
 #include "SynthParts.h"
+#include "SynthEffects.h"
 #include "engine/Project.h"
 
 namespace deadbeat
@@ -22,8 +23,10 @@ public:
     std::function<void()> onAddTables, onShowTables;                       // for your own waves
     std::function<void (int pitch, int volume)> onKey;
     std::function<void()> onKeysUp;
+    std::function<std::shared_ptr<const SoundScope> (std::uint32_t effect)> getSound;
 
     void setSynth (const SynthPatch&, int slot);
+    void setSong (double bpm, int key);                                    // for the effects' pictures
     void update (const SynthScope&);                                       // every frame
     void refreshTables();                                                  // after some are added
     juce::Component& getPatchBar();                                        // for the title bar above
@@ -37,6 +40,8 @@ public:
 private:
     struct Parts;
     void refresh();
+    void showEffects (bool);
+    bool refreshMoved (const SynthPatch& old);
     void drag (juce::Point<int> screen);
     void drop (juce::Point<int> screen);
 

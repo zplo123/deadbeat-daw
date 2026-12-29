@@ -264,108 +264,50 @@ SamplePtr removeNoise (const SampleData& from, double amount, double noiseFrom, 
     return result;
 }
 
-// Takes short pieces of the sound and lays them closer together or further apart. Each one is moved a little, to where it carries on best
-// from the last, so a voice keeps its pitch and its tone.
-SamplePtr stretch (const SampleData& from, double speed, const IsCancelled& isCancelled)
-{
-    const auto length = from.audio.getNumSamples(), channels = from.audio.getNumChannels();
-    auto result = makeLike (from, juce::roundToInt (length / speed));
-    result->speed = from.speed * speed;
-
-    constexpr int coarse = 4;
-    const auto hop = juce::roundToInt (0.02 * from.rate) / coarse * coarse, reach = juce::roundToInt (0.015 * from.rate) / coarse * coarse;
-    std::vector<float> fade ((size_t) hop);
-    for (int i = 0; i < hop; ++i)
-        fade[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * ((float) i + 0.5f) / (float) hop);
-
-    // One channel to compare with, and a quick rough copy of it. Silence all round means nothing reads past an end.
-    const auto margin = 2 * (hop + reach) + coarse;
-    std::vector<float> mono ((size_t) (length + 2 * margin), 0.0f), rough (mono.size() / coarse + 1, 0.0f);
-    for (int c = 0; c < channels; ++c)
-        juce::FloatVectorOperations::add (mono.data() + margin, from.audio.getReadPointer (c), length);
-    for (size_t i = 0; i < mono.size(); ++i)
-        rough[i / coarse] += mono[i];
-    const auto sumSquares = [] (const std::vector<float>& of)
-    {
-        std::vector<double> sums (of.size() + 1, 0.0);
-        for (size_t i = 0; i < of.size(); ++i)
-            sums[i + 1] = sums[i] + (double) of[i] * of[i];
-        return sums;
-    };
-    const auto monoEnergy = sumSquares (mono), roughEnergy = sumSquares (rough);
-    const auto match = [] (const std::vector<float>& of, const std::vector<double>& energy, int a, int b, int count)
-    {
-        const auto *x = of.data() + a, *y = of.data() + b;
-        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
-        for (int i = 0; i + 3 < count; i += 4)
-        {
-            s0 += x[i] * y[i];
-            s1 += x[i + 1] * y[i + 1];
-            s2 += x[i + 2] * y[i + 2];
-            s3 += x[i + 3] * y[i + 3];
-        }
-        return (double) (s0 + s1 + s2 + s3) / std::sqrt (energy[(size_t) (b + count)] - energy[(size_t) b] + 1.0e-7);
-    };
-
-    auto last = 0;                                        // where the piece before this one came from
-    for (int piece = 0; piece * hop < result->audio.getNumSamples() + hop; ++piece)
-    {
-        if (piece % 256 == 0 && isCancelled != nullptr && isCancelled())
-            return nullptr;
-
-        const auto ideal = juce::jlimit (-hop, length, (int) std::llround ((double) (piece - 1) * hop * speed));
-        auto at = piece == 0 ? -hop : ideal;
-        if (piece > 0)
-        {
-            // The first half of this piece fades in over what would have come next
-            const auto next = juce::jlimit (-hop - reach, length + reach, last + hop);
-            const auto search = [&] (const std::vector<float>& of, const std::vector<double>& energy, int middle, int range, int step)
-            {
-                auto best = middle;
-                auto most = -1.0e30;
-                for (int d = 0; d <= range; d += step)
-                    for (const auto place : { middle - d, middle + d })
-                        if (const auto score = match (of, energy, (next + margin) / step, (place + margin) / step, hop / step); score > most + 1.0e-9)
-                        {
-                            most = score;
-                            best = place;
-                        }
-                return best;
-            };
-            at = search (rough, roughEnergy, ideal, reach, coarse);
-            at = search (mono, monoEnergy, at, 2 * coarse, 1);
-        }
-        last = at;
-
-        const auto to = (piece - 1) * hop;
-        for (int c = 0; c < channels; ++c)
-        {
-            const auto* in = from.audio.getReadPointer (c);
-            auto* out = result->audio.getWritePointer (c);
-            for (int i = 0; i < 2 * hop; ++i)
-                if (juce::isPositiveAndBelow (at + i, length) && juce::isPositiveAndBelow (to + i, result->audio.getNumSamples()))
-                    out[to + i] += in[at + i] * (i < hop ? fade[(size_t) i] : fade[(size_t) (2 * hop - 1 - i)]);
-        }
-    }
-    result->drawOutline();
-    return result;
-}
-
 //==============================================================================
 Treatment::Treatment (const AudioFile& a, double bpm) : audio (a), speed (a.getSpeed (bpm))
 {
+    auto key = audio.path;
+    const auto add = [&] (Kind kind, const juce::String& what)
+    {
+        key << "|" << what;
+        steps.push_back ({ kind, key });
+    };
     if (audio.clean > 0.0)
-        cleanKey = key = audio.path + "|" + juce::String (audio.clean, 3) + "|" + juce::String (audio.noiseFrom, 3) + "|" + juce::String (audio.noiseTo, 3);
-    if (std::abs (speed - 1.0) > 1.0e-6)
-        key = (cleanKey.isEmpty() ? audio.path : cleanKey) + "|x" + juce::String (speed, 7);
+        add (Kind::clean, juce::String (audio.clean, 3) + "|" + juce::String (audio.noiseFrom, 3) + "|" + juce::String (audio.noiseTo, 3));
+    if (audio.backwards)
+        add (Kind::turn, "backwards");
+    if (const auto semitones = audio.pitch + audio.shape[SoundShape::fine] * 0.01; std::abs (speed - 1.0) > 1.0e-6 || semitones != 0.0)
+        add (Kind::time, "x" + juce::String (speed, 7) + (audio.tape ? "t" : "s") + juce::String (semitones, 3));
+    if (audio.shape.changesTone())
+        add (Kind::tone, audio.shape.getKey());
+}
+
+SamplePtr Treatment::apply (size_t step, SamplePtr sound, const IsCancelled& isCancelled) const
+{
+    if (sound == nullptr)
+        return nullptr;
+    switch (steps[step].kind)
+    {
+        case Kind::clean:  return removeNoise (*sound, audio.clean, audio.noiseFrom, audio.noiseTo, isCancelled);
+        case Kind::turn:   return reverse (*sound);
+        case Kind::tone:   return shapeTone (*sound, audio.shape, isCancelled);
+        case Kind::time:   break;
+    }
+
+    // Played faster to raise it, then laid out longer to make up for that
+    const auto ratio = std::exp2 ((audio.pitch + audio.shape[SoundShape::fine] * 0.01) / 12.0) * (audio.tape ? speed : 1.0);
+    if (std::abs (speed / ratio - 1.0) > 1.0e-6)
+        sound = stretch (*sound, speed / ratio, isCancelled);
+    if (sound != nullptr && std::abs (ratio - 1.0) > 1.0e-6)
+        sound = resample (*sound, ratio, isCancelled);
+    return sound;
 }
 
 SamplePtr Treatment::apply (SamplePtr sound, const IsCancelled& isCancelled) const
 {
-    if (sound != nullptr && cleanKey.isNotEmpty())
-        sound = removeNoise (*sound, audio.clean, audio.noiseFrom, audio.noiseTo, isCancelled);
-    if (sound != nullptr && key != cleanKey)
-        sound = stretch (*sound, speed, isCancelled);
+    for (size_t i = 0; i < steps.size(); ++i)
+        sound = apply (i, sound, isCancelled);
     return sound;
 }
 

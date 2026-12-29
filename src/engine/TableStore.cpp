@@ -1,4 +1,5 @@
 #include "TableStore.h"
+#include "Grains.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
 namespace deadbeat
@@ -128,8 +129,20 @@ WavetablePtr TableStore::read (const juce::MemoryBlock& wav, juce::String& probl
         length = total % Wavetable::size == 0 ? Wavetable::size : total <= 8192 ? (int) total : 0;
     if (length == 0 || total / length > 4096)
     {
-        problem = "looks like an ordinary sound, not a wavetable";
-        return nullptr;
+        // An ordinary sound, which can be cut into grains
+        const auto wanted = (int) juce::jmin (total, (juce::int64) (30.0 * reader->sampleRate));
+        juce::AudioBuffer<float> sound ((int) reader->numChannels, wanted);
+        if (! reader->read (&sound, 0, wanted, 0, true, true))
+        {
+            problem = "couldn't be read";
+            return nullptr;
+        }
+        for (int c = 1; c < sound.getNumChannels(); ++c)
+            sound.addFrom (0, 0, sound, c, 0, wanted);
+        auto grains = makeGrains (sound.getReadPointer (0), wanted, reader->sampleRate);
+        if (grains == nullptr)
+            problem = "is too short or too quiet";
+        return grains;
     }
 
     const auto count = (int) (total / length);

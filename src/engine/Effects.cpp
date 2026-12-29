@@ -1,3 +1,4 @@
+#include "DynamicEq.h"
 #include "EffectParts.h"
 #include <bit>
 
@@ -578,8 +579,13 @@ namespace
 
 std::shared_ptr<Effect> Effect::create (EffectType type, double sampleRate, bool live)
 {
+    return create (EffectSettings (type), sampleRate, live);
+}
+
+std::shared_ptr<Effect> Effect::create (const EffectSettings& settings, double sampleRate, bool live)
+{
     std::shared_ptr<Effect> effect;
-    switch (type)
+    switch (const auto type = settings.type)
     {
         case EffectType::eq:          effect = std::make_shared<Equalizer>(); break;
         case EffectType::compressor:  effect = std::make_shared<Compressor>(); break;
@@ -588,8 +594,12 @@ std::shared_ptr<Effect> Effect::create (EffectType type, double sampleRate, bool
         case EffectType::reverb:      effect = std::make_shared<Reverb>(); break;
         case EffectType::limiter:     effect = std::make_shared<Limiter>(); break;
         case EffectType::shaper:      effect = makeShaper(); break;
+        case EffectType::comb:        effect = makeComb(); break;
+        case EffectType::tonal:       effect = makeTonal(); break;
+        case EffectType::loudness:    effect = makeLoudness(); break;
+        case EffectType::dynamicEq:   effect = makeDynamicEq (settings.values[dyn::linear] > 0.5f); break;
         default:
-            for (auto* make : { makeTone, makeDirt, makeSpace, makeMotion })
+            for (auto* make : { makeTone, makeDirt, makeSpace, makeMotion, makeVoice })
                 if (effect == nullptr)
                     effect = make (type);
     }

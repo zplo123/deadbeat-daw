@@ -9,7 +9,7 @@ namespace deadbeat
 namespace
 {
     using Kind = Pattern::Kind;
-    constexpr auto recordingsKey = "recordingFolder", sideKey = "recordSide", countInKey = "recordCountIn", mirrorKey = "mirrorOutput";
+    constexpr auto recordingsKey = "recordingFolder", sideKey = "recordSide", countInKey = "recordCountIn", mirrorKey = "mirrorOutput", keyMovesKey = "keyMovesNotes";
     constexpr auto soundFiles = "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.ogg";
 
     void warn (const juce::String& title, const juce::String& text)
@@ -34,9 +34,14 @@ namespace
             const Treatment wanted (audio, bpm);
             if (sound == nullptr || ! wanted.isNeeded())
                 return sound;
-            auto& made = treated[wanted.key];
-            if (made == nullptr)
-                made = wanted.apply (sound, [&] { return ! onProgress (0.0); });
+            auto made = sound;
+            for (size_t i = 0; i < wanted.steps.size(); ++i)
+            {
+                auto& kept = treated[wanted.steps[i].key];
+                if (kept == nullptr)
+                    kept = wanted.apply (i, made, [&] { return ! onProgress (0.0); });
+                made = kept;
+            }
             return made;
         }
     };
@@ -105,6 +110,11 @@ void MainComponent::startStudio (bool openAudio)
         if (const auto* c = getClip())
             editSong ([&, id = c->id, bpm = document.project.bpm] (Song& s) { s.setStretch (id, stretch, bpm); });
     };
+    audio.onReverse = [this]
+    {
+        if (const auto* c = getClip())
+            editSong ([&, id = c->id, bpm = document.project.bpm] (Song& s) { s.turnSound (id, bpm); });
+    };
     audio.onRevert = [this]
     {
         if (const auto* c = getClip())
@@ -141,7 +151,7 @@ void MainComponent::showAudioSettings()
     panel->latency.onForget = [this] { forgetLatency(); };
     options.content.setOwned (panel);
     options.dialogTitle = "Audio device";
-    options.dialogBackgroundColour = theme::pane;
+    options.dialogBackgroundColour = theme::back;
     options.componentToCentreAround = this;
     options.useNativeTitleBar = false;
     options.resizable = false;
@@ -191,10 +201,10 @@ LatencyView::State MainComponent::getLatencyState()
     const auto type = devices.getCurrentAudioDeviceType();
     auto* device = devices.getCurrentAudioDevice();
     return { latencyResult, getLatency(), latencyTest != nullptr ? latencyTest->getProgress() : 0.0, take == nullptr && ! takingKeys,
-             type.startsWith ("Windows Audio") || type == "DirectSound" || type == FastAudioType::sharedName || isFlexAsio (devices), device != nullptr ? device->getXRunCount() : 0 };
+             type.startsWith ("Windows Audio") || type == "DirectSound" || isFlexAsio (devices), device != nullptr ? device->getXRunCount() : 0 };
 }
 
-// The quickest Windows can go: the mic to itself, and a small buffer
+// The quickest Windows can go while other programs can still use the mic
 void MainComponent::goFaster()
 {
     if (take != nullptr || takingKeys || latencyTest != nullptr)
@@ -210,7 +220,7 @@ void MainComponent::goFaster()
         mic = findFlexAsioDevice (file, true);
     }
     engine.transport.pause();
-    devices.setCurrentAudioDeviceType (FastAudioType::aloneName, true);
+    devices.setCurrentAudioDeviceType (FastAudioType::name, true);
 
     auto setup = devices.getAudioDeviceSetup();
     if (auto* type = devices.getCurrentDeviceTypeObject())
@@ -549,7 +559,7 @@ void MainComponent::loadSounds()
 
 ClipLook MainComponent::getLook()
 {
-    return { document.project.bpm, [this] (const juce::String& path) { return findSound (path); }, [this] (const juce::String& path) { return missing.contains (path); } };
+    return { document.project.bpm, [this] (const AudioFile& file) { return findTreated (file); }, [this] (const juce::String& path) { return missing.contains (path); } };
 }
 
 // On this track if there's room for it there, or else on a line under it that shares its place on the mixer. Nothing already
@@ -721,6 +731,34 @@ void MainComponent::showSendMenu()
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (newSend));
 }
 
+void MainComponent::showKeyMenu()
+{
+    const auto& song = document.project.song;
+    juce::PopupMenu menu;
+    for (const auto minor : { true, false })
+    {
+        if (! minor)
+            menu.addColumnBreak();
+        menu.addSectionHeader (minor ? "Minor" : "Major");
+        for (int root = 0; root < 12; ++root)
+        {
+            Song named;
+            named.keyRoot = root;
+            named.keyMinor = minor;
+            menu.addItem (named.getKeyName(), true, song.keyRoot == root && song.keyMinor == minor, [this, root, minor] { changeKey (root, minor); });
+        }
+    }
+    menu.addSeparator();
+    const auto moves = settings.getBoolValue (keyMovesKey, true);
+    menu.addItem ("Move my notes too", true, moves, [this, moves] { settings.setValue (keyMovesKey, ! moves); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (header.key));
+}
+
+void MainComponent::changeKey (int root, bool minor)
+{
+    editSong ([&] (Song& s) { s.changeKey (root, minor, settings.getBoolValue (keyMovesKey, true)); });
+}
+
 //==============================================================================
 void MainComponent::showMirrorMenu()
 {
@@ -785,6 +823,7 @@ void MainComponent::exportTo (const juce::File& file)
     if (exportWindow != nullptr)
         return;
 
+    finishShapes();
     ExportJob job;
     job.project = document.project;
     job.kits = kits;
@@ -881,6 +920,7 @@ void MainComponent::consolidate (std::set<std::uint32_t> clips)
     if (groups->empty())
         return warn ("Consolidate", "Pick some clips that aren't muted first. Ctrl+drag over them picks several.");
 
+    finishShapes();
     const auto rate = devices.getCurrentAudioDevice() != nullptr ? devices.getCurrentAudioDevice()->getCurrentSampleRate() : 48000.0;
     const auto lost = std::make_shared<juce::StringArray>();
     for (auto& g : *groups)
@@ -970,10 +1010,9 @@ void MainComponent::consolidate (std::set<std::uint32_t> clips)
 SamplePtr MainComponent::findTreated (const AudioFile& file) const
 {
     const Treatment wanted (file, document.project.bpm);
-    if (wanted.isNeeded())
-        for (const auto& key : { wanted.key, wanted.cleanKey })
-            if (const auto found = treated.find (key); found != treated.end())
-                return found->second;
+    for (auto i = wanted.steps.size(); i-- > 0;)
+        if (const auto found = treated.find (wanted.steps[i].key); found != treated.end())
+            return found->second;
     return findSound (file.path);
 }
 
@@ -982,7 +1021,7 @@ void MainComponent::watchTreatments()
 {
     if (isEditing (Kind::audio, sound))
         if (const auto* p = getPattern())
-            audio.setBusy (treating.contains (Treatment (p->audio, document.project.bpm).key));
+            audio.setBusy (treating.contains (Treatment (p->audio, document.project.bpm).getKey()));
     if (treatAt == 0 || (juce::int32) (juce::Time::getMillisecondCounter() - treatAt) < 0)
         return;
     treatAt = 0;
@@ -993,34 +1032,41 @@ void MainComponent::watchTreatments()
         const Treatment t (p.audio, document.project.bpm);
         if (p.kind != Kind::audio || ! t.isNeeded())
             continue;
-        wanted.insert (t.key);
-        wanted.insert (t.cleanKey);
+        const auto key = t.getKey();
+        for (const auto& step : t.steps)
+            wanted.insert (step.key);
         const auto raw = findSound (p.audio.path);
-        if (raw == nullptr || treated.contains (t.key) || treating.contains (t.key))
+        if (raw == nullptr || treated.contains (key) || treating.contains (key))
             continue;
 
-        const auto stop = treating[t.key] = std::make_shared<std::atomic<bool>> (false);
-        const auto cleaned = treated.find (t.cleanKey);
-        workers.addJob ([this, t, raw, stop, before = cleaned != treated.end() ? cleaned->second : nullptr, self = SafePointer<MainComponent> (this)]
+        // From the last step that's been done already
+        auto from = raw;
+        size_t first = 0;
+        for (size_t i = 0; i < t.steps.size(); ++i)
+            if (const auto found = treated.find (t.steps[i].key); found != treated.end())
+            {
+                from = found->second;
+                first = i + 1;
+            }
+
+        const auto stop = treating[key] = std::make_shared<std::atomic<bool>> (false);
+        workers.addJob ([this, t, key, from, first, stop, self = SafePointer<MainComponent> (this)]
         {
             const auto isCancelled = [&] { return stop->load() || closing.load(); };
-            auto justClean = t;
-            justClean.key = t.cleanKey;
-            auto justStretch = t;
-            justStretch.cleanKey.clear();
-            const auto first = before != nullptr ? before : t.cleanKey.isNotEmpty() ? justClean.apply (raw, isCancelled) : nullptr;
-            const auto from = first != nullptr ? first : t.cleanKey.isEmpty() ? raw : nullptr;
-            const auto last = t.key == t.cleanKey ? first : justStretch.apply (from, isCancelled);
-            juce::MessageManager::callAsync ([self, t, first, last, stop]
+            std::vector<std::pair<juce::String, SamplePtr>> made;
+            for (auto i = first; i < t.steps.size(); ++i)
+                if (const auto next = t.apply (i, made.empty() ? from : made.back().second, isCancelled); next != nullptr)
+                    made.emplace_back (t.steps[i].key, next);
+                else
+                    break;
+            juce::MessageManager::callAsync ([self, key, made, stop]
             {
                 if (self == nullptr)
                     return;
-                if (const auto mine = self->treating.find (t.key); mine != self->treating.end() && mine->second == stop)
+                if (const auto mine = self->treating.find (key); mine != self->treating.end() && mine->second == stop)
                     self->treating.erase (mine);
-                if (first != nullptr)
-                    self->treated[t.cleanKey] = first;
-                if (last != nullptr)
-                    self->treated[t.key] = last;
+                for (const auto& [step, sound] : made)
+                    self->treated[step] = sound;
                 self->showSong();
             });
         });

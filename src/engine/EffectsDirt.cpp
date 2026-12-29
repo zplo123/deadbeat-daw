@@ -5,31 +5,6 @@ namespace deadbeat::parts
 
 namespace
 {
-    // Runs a curve at a multiple of the sample rate, so the harmonics it adds don't fold back as harsh noise
-    struct Bender
-    {
-        explicit Bender (size_t doublings) : oversampling (2, doublings, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true) {}
-        juce::dsp::Oversampling<float> oversampling;
-
-        int allocate (int most)    { oversampling.initProcessing ((size_t) most); return juce::roundToInt (oversampling.getLatencyInSamples()); }
-        void clear()               { oversampling.reset(); }
-
-        template <typename Curve>
-        void run (float* left, float* right, int count, Curve&& curve)
-        {
-            float* sides[] { left, right };
-            juce::dsp::AudioBlock<float> block (sides, 2, (size_t) count);
-            auto up = oversampling.processSamplesUp (block);
-            for (size_t side = 0; side < 2; ++side)
-            {
-                auto* data = up.getChannelPointer (side);
-                for (size_t i = 0; i < up.getNumSamples(); ++i)
-                    data[i] = curve (data[i]);
-            }
-            oversampling.processSamplesDown (block);
-        }
-    };
-
     class Distortion final : public Effect
     {
     public:

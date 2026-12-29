@@ -60,7 +60,7 @@ private:
     float place = -1.0f, height = 0.0f;
 };
 
-// The whole shaper: a row of shapers the sound goes through, the chosen one's curve, and its knobs.
+// The whole shaper, in a window of its own: a row of shapers the sound goes through, the chosen one's curve, and its knobs.
 class ShaperView final : public juce::Component
 {
 public:
@@ -69,9 +69,9 @@ public:
 
     std::function<void (std::function<void (ShaperSettings&)>)> onEdit;
     std::function<void (float)> onMix;
-    std::function<void()> onSwitch, onClose, onAutomateMix;
+    std::function<void()> onSwitch, onAutomateMix;
 
-    void show (const EffectSettings&, const juce::String& where);
+    void show (const EffectSettings&);
     void update (const ShaperScope*);
     bool handleKey (const juce::KeyPress&);
 
@@ -106,11 +106,11 @@ private:
     ShaperKind chosen = ShaperKind::volume;
     int band = ShaperUnit::middle, lane = 0;
     std::uint32_t effect = 0;
-    juce::String title, lastPreset;
+    juce::String lastPreset;
 
     std::vector<std::unique_ptr<Chip>> chips;
-    juce::TextButton back { "< Mixer" }, presets { "Presets" }, previousPreset { "<" }, nextPreset { ">" }, adder { "+ Add shaper" };
-    juce::ToggleButton power { "On" }, unitPower { "On" }, solo { "Solo" };
+    juce::TextButton presets { "Presets" }, previousPreset { "<" }, nextPreset { ">" }, adder { "+ Add shaper" };
+    juce::ToggleButton power, unitPower, solo { "Solo" };
     std::unique_ptr<ParamSlider> mix;
     ShaperCurve curve;
     std::array<juce::TextButton, 2> lanes;
@@ -123,7 +123,7 @@ private:
     ShaperWave held;                                      // as the slider that moves all of it was pressed
     float heldAt = 0.0f;
     juce::String built;                                   // what the knobs were last made for
-    juce::Rectangle<int> plot, headline;
+    juce::Rectangle<int> plot;
     bool wasShown = false;
 };
 

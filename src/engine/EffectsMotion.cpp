@@ -1,4 +1,4 @@
-#include "EffectParts.h"
+#include "VoicePitch.h"
 
 // Motion, and the weird ones.
 namespace deadbeat::parts
@@ -274,7 +274,6 @@ namespace
 
     private:
         enum { tune, speed, key };
-        static constexpr double lowest = 65.0, highest = 1100.0;
         static constexpr float soonest = 2.0f;
 
         void allocate() override
@@ -282,26 +281,16 @@ namespace
             latency = juce::roundToInt ((isLive ? 0.004 : 0.02) * rate);       // live, it moves about: this is the usual
             for (auto& line : lines)
                 line.allocate (0.08 * rate);
-            mono.allocate (0.08 * rate);
+            voice.allocate (rate);
             hop = juce::roundToInt (0.005 * rate);
-
-            // The search is done at about 12 kHz, then finished at the full rate
-            factor = juce::jmax (1, juce::roundToInt (rate / 12000.0));
-            const auto slowRate = rate / factor;
-            window = (size_t) (0.025 * slowRate);
-            maxLag = (size_t) std::ceil (slowRate / lowest);
-            minLag = (size_t) (slowRate / highest);
-            slow.allocate ((double) (window + maxLag + 8));
-            recent.resize (juce::jmax (window + maxLag + 2, (size_t) (0.04 * rate) + 64));
-            difference.resize (maxLag + 2);
         }
 
         void clear() override
         {
-            for (auto* line : { (Line*) &lines[0], (Line*) &lines[1], &mono, &slow })
-                line->clear();
-            gathered = 0.0f;
-            numGathered = sinceHop = 0;
+            for (auto& line : lines)
+                line.clear();
+            voice.clear();
+            sinceHop = 0;
             place = isLive ? soonest : (float) latency + 1.0f;
             fade = 1.0f;
             period = 0.0f;
@@ -322,14 +311,7 @@ namespace
                 ++clock;
                 lines[0].write (left[i]);
                 lines[1].write (right[i]);
-                const auto both = 0.5f * (left[i] + right[i]);
-                mono.write (both);
-                gathered += both;
-                if (++numGathered == factor)
-                {
-                    slow.write (std::exchange (gathered, 0.0f) / (float) factor);
-                    numGathered = 0;
-                }
+                voice.write (0.5f * (left[i] + right[i]));
                 if (++sinceHop >= hop)
                 {
                     sinceHop = 0;
@@ -407,7 +389,7 @@ namespace
         // Every 5 ms: which note is it, and where should it be?
         void follow()
         {
-            const auto cycle = findPeriod();
+            const auto cycle = voice.find (heard[newest].period > 0.0f);
             newest = (newest + 1) % heard.size();
             if (cycle <= 0.0f)
             {
@@ -436,10 +418,8 @@ namespace
             const auto wanted = juce::jlimit (-7.0, 7.0, (held - note) * values[tune] * 0.01);
             const auto slowness = juce::square (1.0 - values[speed] * 0.01) * 0.3;
             shift = slowness < 1.0e-4 ? wanted : wanted + (shift - wanted) * std::exp (-hop / rate / slowness);
-            heard[newest] = { (double) clock - 0.5 * ((double) getSpan ((size_t) cycle) + cycle), shift, cycle };     // the middle of what was compared
+            heard[newest] = { (double) clock - 0.5 * ((double) voice.getSpan ((size_t) cycle) + cycle), shift, cycle };     // the middle of what was compared
         }
-
-        size_t getSpan (size_t lag) const    { return juce::jlimit ((size_t) (0.006 * rate), (size_t) (0.02 * rate), lag * 2); }
 
         static int notesOf (int root, bool minor)
         {
@@ -447,86 +427,15 @@ namespace
             return ((scale << root) | (scale >> (12 - root))) & 0xfff;
         }
 
-        // How long one cycle of the voice is, in samples, or 0 if it isn't a clear note. This is the YIN method.
-        float findPeriod()
-        {
-            const auto length = window + maxLag + 1;
-            for (size_t i = 0; i < length; ++i)
-                recent[i] = slow.read (length - i);
-
-            const auto* latest = recent.data() + length - window;
-            auto energy = 0.0f;
-            for (size_t j = 0; j < window; ++j)
-                energy += latest[j] * latest[j];
-            if (energy < 1.0e-7f * (float) window)
-                return 0.0f;
-
-            auto total = 0.0f;
-            for (size_t lag = 1; lag <= maxLag + 1; ++lag)
-            {
-                const auto d = compare (latest, latest - lag, window);
-                total += d;
-                difference[lag] = total > 0.0f ? d * (float) lag / total : 1.0f;
-            }
-
-            // The first dip that's deep enough, rather than the deepest, which can be several cycles long
-            auto best = minLag;
-            for (auto lag = minLag; lag <= maxLag; ++lag)
-            {
-                if (difference[lag] < 0.12f)
-                {
-                    best = lag;
-                    while (best < maxLag && difference[best + 1] < difference[best])
-                        ++best;
-                    break;
-                }
-                if (difference[lag] < difference[best])
-                    best = lag;
-            }
-            if (difference[best] > (heard[newest].period > 0.0f ? 0.4f : 0.25f))
-                return 0.0f;
-
-            // Again at the full rate, just around there
-            const auto around = (size_t) best * (size_t) factor, reach = (size_t) factor + 1;
-            const auto span = getSpan (around);
-            const auto full = juce::jmin (recent.size(), span + around + reach + 2);
-            for (size_t i = 0; i < full; ++i)
-                recent[i] = mono.read (full - i);
-            const auto* now = recent.data() + full - span;
-            const auto at = [&] (size_t lag) { return compare (now, now - lag, span); };
-            auto closest = around > reach + 2 ? around - reach : (size_t) 2;
-            auto least = at (closest);
-            for (auto lag = closest + 1; lag <= around + reach; ++lag)
-                if (const auto d = at (lag); d < least)
-                {
-                    least = d;
-                    closest = lag;
-                }
-            const auto before = at (closest - 1), after = at (closest + 1), bend = before - 2.0f * least + after;
-            return (float) closest + (bend > 0.0f ? juce::jlimit (-1.0f, 1.0f, 0.5f * (before - after) / bend) : 0.0f);
-        }
-
-        static float compare (const float* a, const float* b, size_t count)
-        {
-            std::array<float, 4> sums {};
-            size_t j = 0;
-            for (; j + 4 <= count; j += 4)
-                for (size_t k = 0; k < 4; ++k)
-                    sums[k] += (a[j + k] - b[j + k]) * (a[j + k] - b[j + k]);
-            return sums[0] + sums[1] + sums[2] + sums[3];
-        }
-
         struct Heard { double when = -1.0e9, shift = 0.0; float period = 0.0f; };
 
         std::array<SmoothLine, 2> lines;
-        Line mono, slow;
+        VoicePitch voice;
         std::array<Heard, 12> heard {};
         size_t newest = 0;
         juce::int64 clock = 0;
-        std::vector<float> recent, difference;
-        size_t window = 1, minLag = 1, maxLag = 1;
-        int factor = 1, numGathered = 0, hop = 1, sinceHop = 0, held = -1;
-        float gathered = 0.0f, place = 0.0f, behind = 0.0f, fade = 1.0f, fadeStep = 1.0f, period = 0.0f, ratio = 1.0f;
+        int hop = 1, sinceHop = 0, held = -1;
+        float place = 0.0f, behind = 0.0f, fade = 1.0f, fadeStep = 1.0f, period = 0.0f, ratio = 1.0f;
         double shift = 0.0;
     };
 
@@ -644,7 +553,8 @@ namespace
             // One lap of a 33 rpm record takes 1.8 seconds
             lap = wrap (lap + count / rate / 1.8);
             Ramp drift { offset };
-            drift.aim ((float) (rate * 0.0065 * juce::square (values[warp] * 0.01) * (0.8 * sine (lap) + 0.2 * sine (wrap (lap * 3.0)))), count);
+            // The dents in it go by faster than the lap, and are what bends the pitch: up to about a semitone at the most
+            drift.aim ((float) (rate * values[warp] * 0.01 * (0.0036 * sine (lap) + 0.0021 * sine (wrap (lap * 3.0 + 0.2)) + 0.0009 * sine (wrap (lap * 7.0 + 0.55)))), count);
 
             const auto often = (float) (juce::square (values[crackle] * 0.01) * 28.0 / rate), popLevel = 0.05f + 0.2f * values[crackle] * 0.01f;
             const auto soft = juce::square (values[hiss] * 0.01f) * 0.03f;
@@ -682,79 +592,190 @@ namespace
     };
 
     //==========================================================================
-    // Measures the sound in bands, and shapes a built-in chord with them.
+    // Measures a voice in narrow bands, and gives a built-in chord the same shape from moment to moment.
+    //
+    // The chord is evened out first, so a band is only ever as loud as it was in the voice, whatever notes are playing. Sounds with no
+    // note in them, such as S and T, are made from noise instead, or the words couldn't be made out.
     class Vocoder final : public Effect
     {
     public:
         Vocoder() : Effect (EffectType::vocoder) {}
 
     private:
-        enum { note, chord, breath, speed, tone, output };
-        static constexpr size_t numBands = 20;
+        enum { note, chord, breath, tone };
+        static constexpr size_t numBands = 32, numAiry = 16, numSaws = 12;
+
+        // The same bandpass, twice over, in every band at once
+        template <size_t count>
+        struct Bank
+        {
+            void clear()    { for (auto* s : { &a1, &a2, &b1, &b2 }) s->fill (0.0f); }
+
+            void next (const float* first, const float* second, const float* third, const float* width, float in, std::array<float, count>& out)
+            {
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const auto v3 = in - a2[i], v1 = first[i] * a1[i] + second[i] * v3, v2 = a2[i] + second[i] * a1[i] + third[i] * v3;
+                    a1[i] = 2.0f * v1 - a1[i];
+                    a2[i] = 2.0f * v2 - a2[i];
+                    out[i] = width[i] * v1;
+                }
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const auto v3 = out[i] - b2[i], v1 = first[i] * b1[i] + second[i] * v3, v2 = b2[i] + second[i] * b1[i] + third[i] * v3;
+                    b1[i] = 2.0f * v1 - b1[i];
+                    b2[i] = 2.0f * v2 - b2[i];
+                    out[i] = width[i] * v1;
+                }
+            }
+
+            std::array<float, count> a1 {}, a2 {}, b1 {}, b2 {};
+        };
+        using Row = std::array<float, numBands>;
+
+        void allocate() override
+        {
+            for (size_t b = 0; b < numBands; ++b)
+            {
+                const auto hz = juce::jmin (rate * 0.42, 90.0 * std::pow (122.0, (double) b / (numBands - 1)));
+                const auto g = std::tan (pi * hz / rate), k = 1.0 / 6.0;
+                width[b] = (float) k;
+                first[b] = (float) (1.0 / (1.0 + g * (g + k)));
+                second[b] = (float) (g * first[b]);
+                third[b] = (float) (g * second[b]);
+                rises[b] = 1.0f - decay (0.001, rate);
+                falls[b] = 1.0f - decay (juce::jmax (0.005, 1.0 / hz), rate);           // a low band needs longer, or it would buzz along with the voice
+                airy[b] = (float) juce::jlimit (0.0, 1.0, std::log2 (hz / 1800.0));
+            }
+            settle = 1.0f - decay (0.0003, rate);
+            learn = 1.0f - decay (0.01, rate);              // quick enough to take the beating of the chord out as well
+            for (auto& f : split)
+                f.setFrequency (3500.0, rate);
+            top.setFrequency (8000.0, rate);
+        }
 
         void clear() override
         {
-            voice = carrier = {};
-            loudness = {};
+            voice.clear();
+            chords[0].clear();
+            chords[1].clear();
+            hush.clear();
+            for (auto* r : { &loud, &smooth })
+                r->fill (0.0f);
+            power.fill (0.02f);
+            airPower.fill (0.02f);
+            for (auto& f : split)
+                f.state = 0.0f;
+            top.state = 0.0f;
+            low = high = airiness = 0.0f;
+            level = 0.0f;
         }
 
         void update() override
         {
             for (size_t b = 0; b < numBands; ++b)
-            {
-                const auto along = (double) b / (numBands - 1);
-                bands[b] = makeBand (juce::jmin (rate * 0.45, 110.0 * std::pow (80.0, along)), 4.2, rate);
-                weights[b] = decibels ((float) ((along - 0.5) * 0.3 * values[tone]));
-            }
+                weights[b] = decibels ((float) (((double) b / (numBands - 1) - 0.5) * 0.3 * values[tone]));
         }
 
         void run (float* left, float* right, int count) override
         {
-            static constexpr std::array<std::array<int, 4>, 5> chords { { { 0, 0, 0, 0 }, { 0, 7, 12, 7 }, { 0, 3, 7, 12 }, { 0, 4, 7, 12 }, { -12, 0, 12, 0 } } };
-            const auto& notes = chords[(size_t) juce::roundToInt (values[chord])];
-            std::array<double, 4> steps;
-            for (size_t i = 0; i < steps.size(); ++i)
-                steps[i] = 440.0 * std::exp2 ((std::round (values[note]) + notes[i] - 69 + (i % 2 == 0 ? 0.04 : -0.05)) / 12.0) / rate;
+            static constexpr std::array<std::array<int, 4>, 5> kinds { { { 0, 0, 0, 0 }, { 0, 7, 12, 0 }, { 0, 3, 7, 12 }, { 0, 4, 7, 12 }, { -12, 0, 12, 0 } } };
+            const auto& notes = kinds[(size_t) juce::roundToInt (values[chord])];
 
-            const auto follow = decay (values[speed] * 0.001 * 0.5, rate);
-            const auto air = values[breath] * 0.01f, level = decibels (values[output]) * 14.0f;
+            // Three saws to a note, slightly apart in pitch and spread from side to side
+            std::array<float, numSaws> steps, toLeft, toRight;
+            for (size_t i = 0; i < numSaws; ++i)
+            {
+                const auto place = (float) (i % 3) - 1.0f, lean = i / 3 % 2 == 0 ? place : -place;
+                steps[i] = (float) (440.0 * std::exp2 ((std::round (values[note]) + notes[i / 3] - 69 + 0.05 * place + 0.015 * (double) (i / 3)) / 12.0) / rate);
+                toLeft[i] = 0.3f * (1.0f - 0.75f * lean);
+                toRight[i] = 0.3f * (1.0f + 0.75f * lean);
+            }
 
+            const auto air = values[breath] * 0.01f;
+            const auto quick = 1.0f - decay (0.006, rate), up = 1.0f - decay (0.03, rate), down = 1.0f - decay (0.4, rate);
             for (int i = 0; i < count; ++i)
             {
                 const auto in = 0.5f * (left[i] + right[i]);
-                float sound = 0.0f;
-                for (size_t v = 0; v < steps.size(); ++v)
-                {
-                    // A saw with its corner rounded, so high notes stay clean
-                    auto& p = phases[v];
-                    p = wrap (p + steps[v]);
-                    auto saw = (float) (2.0 * p - 1.0);
-                    if (p < steps[v])              { const auto t = (float) (p / steps[v]) - 1.0f; saw += t * t; }
-                    else if (p > 1.0 - steps[v])   { const auto t = (float) ((p - 1.0) / steps[v]) + 1.0f; saw -= t * t; }
-                    sound += 0.25f * saw;
-                }
-                const auto rush = random.next();
-                sound = sound * (1.0f - 0.7f * air) + 0.5f * air * rush;
 
-                float out = 0.0f;
+                // Whether it's a note or a hiss, by how much of it is high up
+                const auto below = split[1].low (split[0].low (in)), above = in - below;
+                low += quick * (below * below - low);
+                high += quick * (above * above - high);
+                const auto wanted = juce::jlimit (0.0f, 1.0f, (high / (low + high + 1.0e-9f) - 0.3f) * 3.0f);
+                airiness += quick * (wanted - airiness);
+
+                // Evens a performance out by about half, as every word needs to be heard
+                const auto size = in * in;
+                level += (size > level ? up : down) * (size - level);
+                const auto even = std::pow (juce::jmax (level, 1.0e-6f) / 0.01f, -0.22f);
+
+                std::array<float, 2> sum {};
+                for (size_t s = 0; s < numSaws; ++s)
+                {
+                    // Saws with their corners rounded, so high notes stay clean
+                    auto& p = phases[s];
+                    p += steps[s];
+                    p -= p >= 1.0f ? 1.0f : 0.0f;
+                    const auto start = p / steps[s] - 1.0f, end = (p - 1.0f) / steps[s] + 1.0f;
+                    const auto saw = 2.0f * p - 1.0f + (start < 0.0f ? start * start : 0.0f) - (end > 0.0f ? end * end : 0.0f);
+                    sum[0] += toLeft[s] * saw;
+                    sum[1] += toRight[s] * saw;
+                }
+
+                Row heard, l, r;
+                std::array<float, numAiry> hiss;
+                voice.next (first.data(), second.data(), third.data(), width.data(), in, heard);
+                chords[0].next (first.data(), second.data(), third.data(), width.data(), sum[0], l);
+                chords[1].next (first.data(), second.data(), third.data(), width.data(), sum[1], r);
+                constexpr auto offset = numBands - numAiry;
+                hush.next (first.data() + offset, second.data() + offset, third.data() + offset, width.data() + offset, 0.5f * random.next(), hiss);
+
                 for (size_t b = 0; b < numBands; ++b)
                 {
-                    const auto x = std::abs (voice[b][1].next (bands[b], voice[b][0].next (bands[b], in)));
-                    loudness[b] = x + follow * (loudness[b] - x);
-
-                    // The top bands get noise mixed in, which is what makes an S sound like one
-                    const auto source = b + 5 > numBands ? 0.4f * sound + 0.35f * rush : sound;
-                    out += weights[b] * loudness[b] * carrier[b][1].next (bands[b], carrier[b][0].next (bands[b], source));
+                    const auto x = std::abs (heard[b]);
+                    loud[b] += (x > loud[b] ? rises[b] : falls[b]) * (x - loud[b]);
+                    smooth[b] += settle * (loud[b] - smooth[b]);
+                    power[b] += learn * (0.5f * (l[b] * l[b] + r[b] * r[b]) - power[b]);
                 }
-                left[i] = right[i] = level * out;
+                for (size_t b = 0; b < numAiry; ++b)
+                    airPower[b] += learn * (hiss[b] * hiss[b] - airPower[b]);
+                if (sinceLearned++ % 16 == 0)
+                {
+                    for (size_t b = 0; b < numBands; ++b)
+                        flat[b] = 1.0f / std::sqrt (power[b] + 2.0e-5f);                // where there's no note, nothing is made of the little there is
+                    for (size_t b = 0; b < numAiry; ++b)
+                        airFlat[b] = 1.0f / std::sqrt (airPower[b] + 1.0e-6f);
+                }
+
+                float outL = 0.0f, outR = 0.0f;
+                for (size_t b = 0; b < numBands; ++b)
+                {
+                    const auto breathy = b < offset ? 0.0f : airy[b] * juce::jmax (airiness, 0.7f * air);
+                    const auto loudness = weights[b] * smooth[b], sung = loudness * (1.0f - breathy) * flat[b];
+                    const auto blown = b < offset ? 0.0f : loudness * breathy * airFlat[b - offset] * hiss[b - offset];
+                    outL += sung * l[b] + blown;
+                    outR += sung * r[b] + blown;
+                }
+
+                // The very top of an S comes straight from the voice
+                const auto crisp = 0.6f * airiness * top.high (in);
+                left[i] = even * (1.15f * outL + crisp);
+                right[i] = even * (1.15f * outR + crisp);
             }
         }
 
-        std::array<Biquad, numBands> bands;
-        std::array<float, numBands> weights {}, loudness {};
-        std::array<std::array<BiquadState, 2>, numBands> voice {}, carrier {};
-        std::array<double, 4> phases { 0.0, 0.3, 0.55, 0.8 };
+        Row first {}, second {}, third {}, width {}, rises {}, falls {}, airy {}, weights {}, loud {}, smooth {}, power {}, flat {};
+        std::array<float, numAiry> airPower {}, airFlat {};
+        Bank<numBands> voice;
+        std::array<Bank<numBands>, 2> chords;
+        Bank<numAiry> hush;
+        std::array<float, numSaws> phases { 0.0f, 0.31f, 0.67f, 0.13f, 0.48f, 0.82f, 0.22f, 0.57f, 0.91f, 0.07f, 0.39f, 0.74f };
+        std::array<OnePole, 2> split;
+        OnePole top;
         Noise random;
+        float settle = 0.0f, learn = 0.0f, low = 0.0f, high = 0.0f, airiness = 0.0f, level = 0.0f;
+        unsigned sinceLearned = 0;
     };
 }
 

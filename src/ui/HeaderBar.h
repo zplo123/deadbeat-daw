@@ -60,13 +60,14 @@ class HeaderBar final : public juce::Component
 public:
     HeaderBar();
 
-    std::function<void()> onFile, onPlay, onStop, onAudioSettings, onRecord;
+    std::function<void()> onFile, onPlay, onStop, onAudioSettings, onRecord, onKey;
     std::function<void (double)> onTempo;
     std::function<void (bool song)> onMode;
 
     void setPlaying (bool);
     void setMode (bool song);
     void setTempo (double bpm);
+    void setKey (const juce::String&);
     void setPosition (double beat);
     void setDevice (const juce::String&);
     void setRecording (bool on, int countIn, const juce::String& next);   // next is what pressing it would do
@@ -74,15 +75,23 @@ public:
     Heartbeat heartbeat;
     Stamp mirrorStamp;
     juce::TextButton fileButton { "File" }, recordButton { "Record" };
+    Readout key { "Key" };
 
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
+    static constexpr float logoHeight = 34.0f;
+
     void typeTempo();
+    void moveJaw (float);
+
+    juce::Rectangle<int> skull;
+    float jaw = 0.0f;
+    bool isPlaying = false;
 
     juce::TextButton playButton { "Play" }, stopButton { "Stop" }, clipMode { "Clip" }, songMode { "Song" };
-    Readout tempo { "Tempo" }, position { "Bar : step" }, device { "Audio device" };
+    Readout tempo { "Tempo" }, position { "Bar" }, device { "Audio" };
     std::unique_ptr<juce::TextEditor> tempoEditor;
     double bpm = 0.0, bpmAtDragStart = 0.0;
     int counting = 0;

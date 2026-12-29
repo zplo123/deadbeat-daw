@@ -16,128 +16,10 @@ namespace
         return found == effects.end() ? -1 : (int) std::distance (effects.begin(), found);
     }
 
-    const auto& groups = EffectGroup::all();
-
     struct EqBand { int frequency, gain, width; };
     constexpr std::array<EqBand, 6> eqBands { { { eq::lowCut, -1, -1 }, { eq::lowFreq, eq::lowGain, -1 }, { eq::freq1, eq::gain1, eq::q1 },
                                                 { eq::freq2, eq::gain2, eq::q2 }, { eq::highFreq, eq::highGain, -1 }, { eq::highCut, -1, -1 } } };
 }
-
-//==============================================================================
-// One line of a strip's effect list. Click to choose, drag to reorder, right-click for more.
-class MixerView::Slot final : public juce::Button
-{
-public:
-    Slot (MixerView& v, int t) : Button ("Empty slot"), view (v), slotTrack (t)
-    {
-        setWantsKeyboardFocus (false);
-        onClick = [this]
-        {
-            if (hidden > 0 || id == 0)
-                view.showAddMenu (slotTrack, *this);
-            else
-                view.select (slotTrack, id);
-            if (const auto* e = view.getEffect(); hidden == 0 && e != nullptr && e->id == id && e->type == EffectType::shaper)
-                view.openShaper (id);
-        };
-    }
-
-    void show (const EffectSettings* e, int index, int numHidden)
-    {
-        id = e != nullptr ? e->id : 0;
-        on = e != nullptr && e->on;
-        row = index;
-        hidden = numHidden;
-        text = hidden > 0 ? "+" + juce::String (hidden) + " more" : e != nullptr ? juce::String (EffectInfo::get (e->type).name) : juce::String();
-        setTitle (view.names[(size_t) slotTrack] + " slot " + juce::String (index + 1) + (text.isEmpty() ? " empty" : ": " + text));
-        setTooltip (hidden > 0 ? "Make the window taller to see them all"
-                               : id == 0 ? "Click to add an effect" : "Click to edit, drag to reorder, right-click for more");
-        repaint();
-    }
-
-    void paintButton (juce::Graphics& g, bool over, bool) override
-    {
-        const auto chosen = id != 0 && hidden == 0 && view.effect == id;
-        const auto area = getLocalBounds();
-        if (chosen)
-            g.fillAll (theme::blood);
-
-        g.setColour (dropping ? theme::redText : theme::edge.withAlpha (0.6f));
-        g.fillRect (dropping ? area.withHeight (2) : area.withTop (area.getBottom() - 1));
-        g.setFont (theme::typed (12.5f));
-        g.setColour (chosen || on || hidden > 0 ? theme::bone : theme::faded);
-        const auto words = text.isEmpty() && over ? juce::String ("+ add") : text;
-        g.drawText (words, area.reduced (3, 0), juce::Justification::centredLeft);
-
-        if (id != 0 && ! on && hidden == 0)   // crossed off the list
-            g.fillRect (3, area.getCentreY(), juce::jmin (area.getWidth() - 6, juce::GlyphArrangement::getStringWidthInt (theme::typed (12.5f), text)), 1);
-    }
-
-    void mouseDown (const juce::MouseEvent& e) override
-    {
-        if (e.mods.isPopupMenu())
-        {
-            if (id != 0 && hidden == 0)
-                view.showSlotMenu (slotTrack, id, *this);
-            return;
-        }
-        Button::mouseDown (e);
-    }
-
-    void mouseDrag (const juce::MouseEvent& e) override
-    {
-        if (id == 0 || hidden > 0 || e.mods.isPopupMenu())
-            return;
-
-        if (dragging || std::abs (e.getDistanceFromDragStartY()) > 6)
-        {
-            dragging = true;
-            mark (targetFor (e));
-        }
-    }
-
-    void mouseUp (const juce::MouseEvent& e) override
-    {
-        if (e.mods.isPopupMenu())
-            return;
-
-        if (! std::exchange (dragging, false))
-            return Button::mouseUp (e);
-
-        setState (buttonNormal);
-        const auto target = targetFor (e);
-        mark (nullptr);
-        if (target != nullptr && target != this)
-            view.move (slotTrack, id, target->row);
-    }
-
-private:
-    Slot* targetFor (const juce::MouseEvent& e) const
-    {
-        auto* parent = getParentComponent();
-        const auto at = e.getEventRelativeTo (parent).getPosition().withX (getBounds().getCentreX());
-        for (auto* child : parent->getChildren())
-            if (auto* slot = dynamic_cast<Slot*> (child))
-                if (slot->isVisible() && slot->getBounds().contains (at))
-                    return slot;
-        return nullptr;
-    }
-
-    void mark (const Slot* target)
-    {
-        for (auto* child : getParentComponent()->getChildren())
-            if (auto* slot = dynamic_cast<Slot*> (child))
-                if (std::exchange (slot->dropping, slot == target) != slot->dropping)
-                    slot->repaint();
-    }
-
-    MixerView& view;
-    const int slotTrack;
-    std::uint32_t id = 0;
-    juce::String text;
-    int row = 0, hidden = 0;
-    bool on = false, dropping = false, dragging = false;
-};
 
 //==============================================================================
 class MixerView::Strip final : public juce::Component
@@ -146,11 +28,9 @@ public:
     Strip (MixerView& v, int t) : view (v), stripTrack (t)
     {
         nameButton.onClick = [this] { view.select (stripTrack); };
+        nameButton.onDoubleClick = [this] { if (tracks::isSource (stripTrack) && ! tracks::isPad (stripTrack)) view.onRename (stripTrack, nameButton); };
         addAndMakeVisible (nameButton);
         addAndMakeVisible (meter);
-
-        for (int i = 0; i < tracks::maxEffects; ++i)
-            addAndMakeVisible (*slots.emplace_back (std::make_unique<Slot> (view, t)));
 
         setUp (volume, juce::Slider::LinearVertical, TrackSettings::minDb, TrackSettings::maxDb, 0.0);
         volume.setSkewFactorFromMidPoint (-12.0);
@@ -158,7 +38,7 @@ public:
         volume.textFromValueFunction = [] (double v) { return v <= TrackSettings::minDb ? juce::String ("Silent") : juce::String (v, 1) + " dB"; };
 
         setUp (pan, juce::Slider::RotaryHorizontalVerticalDrag, -1.0, 1.0, 0.0);
-        pan.getProperties().set ("letter", "P");
+        pan.getProperties().set ("letter", "Pan");
         pan.setTooltip ("Pan. Double-click for the centre");
         pan.onValueChange = [this] { view.editTrack (stripTrack, [v = pan.getValue()] (TrackSettings& s) { s.pan = std::abs (v) < 0.02 ? 0.0 : v; }); };
         pan.textFromValueFunction = [] (double v)
@@ -182,20 +62,22 @@ public:
         if (tracks::canDuck (t))
         {
             setUp (duck, juce::Slider::RotaryHorizontalVerticalDrag, 0.0, 1.0, 0.0);
-            duck.getProperties().set ("letter", "SC");
+            duck.getProperties().set ("letter", "Sidechain\nto kick");
             duck.setTooltip ("Sidechain: turn it up and this dips out of the way each time the kick hits. Double-click to turn it off");
             duck.onValueChange = [this] { view.editTrack (stripTrack, [v = duck.getValue()] (TrackSettings& to) { to.duck = v < 0.01 ? 0.0 : v; }); };
-            duck.textFromValueFunction = [] (double v) { return v < 0.01 ? juce::String ("Sidechain off") : "Dips " + juce::String (juce::roundToInt (v * 100.0)) + "%"; };
+            duck.textFromValueFunction = [] (double v) { return v < 0.01 ? juce::String ("Off") : "Dips " + juce::String (juce::roundToInt (v * 100.0)) + "%"; };
         }
 
         using What = Target::What;
         for (const auto& [knob, what] : { std::pair (&volume, What::volume), { &pan, What::pan }, { &sends[0], What::sendA }, { &sends[1], What::sendB } })
             knob->onAutomate = [this, what = what] { view.onAutomate ({ what, stripTrack }); };
 
+        theme::setKind ({ &mute }, theme::Key::mute);
+        theme::setKind ({ &solo }, theme::Key::solo);
+        theme::setKind ({ &nameButton, &gone }, theme::Key::name);
         for (auto* button : { &mute, &solo })
         {
             button->setWantsKeyboardFocus (false);
-            button->setColour (juce::TextButton::buttonOnColourId, theme::red);
         }
         addAndMakeVisible (mute);
         mute.setTooltip ("Mute");
@@ -217,9 +99,14 @@ public:
     {
         const auto& s = view.settings.tracks[(size_t) stripTrack];
         const auto chosen = view.track == stripTrack;
-        if (const auto& name = view.names[(size_t) stripTrack]; nameButton.getButtonText() != name)
+        if (const auto& name = view.names[(size_t) stripTrack]; nameButton.getTitle() != name + " channel")
         {
-            nameButton.setButtonText (name);
+            // One drum of several machines says whose it is underneath
+            machine = tracks::isPad (stripTrack) ? view.names[(size_t) tracks::getMachine (stripTrack)] : juce::String();
+            if (! name.startsWith (machine + " "))
+                machine.clear();
+            const auto own = machine.isEmpty() ? name : name.substring (machine.length() + 1);
+            nameButton.setButtonText (own.substring (0, 1).toUpperCase() + own.substring (1));
             nameButton.setTitle (name + " channel");
             volume.setTitle (name + " volume");
             pan.setTitle (name + " pan");
@@ -246,70 +133,62 @@ public:
         mute.setToggleState (s.mute, juce::dontSendNotification);
         solo.setToggleState (s.solo, juce::dontSendNotification);
 
-        const auto light = stripTrack == tracks::master && ! chosen;
-        nameButton.setColour (juce::TextButton::buttonColourId, chosen ? theme::red : light ? theme::bone : juce::Colours::transparentBlack);
-        nameButton.setColour (juce::TextButton::textColourOffId, chosen || light ? theme::ink : theme::bone);
+        theme::setLit (nameButton, chosen);
 
-        const auto count = (int) s.effects.size();
-        for (int i = 0; i < tracks::maxEffects; ++i)
-        {
-            const auto isLast = i == rows - 1 && count > rows;
-            slots[(size_t) i]->show (i < count ? &s.effects[(size_t) i] : nullptr, i, isLast ? count - i : 0);
-        }
-        repaint();
+        if (const std::tuple now (chosen, s.gainDb, s.effects.size()); std::exchange (drawn, now) != now)      // turning one knob leaves all the others alone
+            repaint();
     }
 
     void paint (juce::Graphics& g) override
     {
         const auto chosen = view.track == stripTrack;
-        if (chosen)
-            g.fillAll (theme::deep);
-        g.setColour (chosen ? theme::red : theme::rule.brighter (0.15f));
-        g.drawRect (getLocalBounds(), chosen ? 2 : 1);
-        if (tracks::isSource (stripTrack))
-        {
-            g.setColour (getTrackColour (stripTrack));
-            g.fillRect (2, 30, getWidth() - 4, tracks::isPad (stripTrack) ? 1 : 4);
-        }
-        g.setColour (theme::bone);
-        g.setFont (theme::typed (14.0f));
-        g.drawText (shortDb (view.settings.tracks[(size_t) stripTrack].gainDb), levelText, juce::Justification::centredLeft);
+        theme::drawTray (g, getLocalBounds().toFloat(), chosen);
+        const auto& s = view.settings.tracks[(size_t) stripTrack];
+        g.setColour (theme::ink);
+        g.setFont (theme::typed (15.0f));
+        g.drawText (shortDb (s.gainDb), levelText, juce::Justification::centred, false);
+        const auto count = s.effects.size();
+        juce::StringArray under { machine, count == 0 ? juce::String() : juce::String (count) + (count == 1 ? " effect" : " effects") };
+        under.removeEmptyStrings();
+        g.setColour (theme::mid);
+        g.setFont (theme::typed (13.0f));
+        g.drawFittedText (under.joinIntoString (", "), countText, juce::Justification::centred, 1, 0.75f);
+
+        // Where the fader leaves it as loud as it came in
+        const auto y = (float) volume.getY() + (float) volume.getPositionOfValue (0.0);
+        g.setColour (theme::low.interpolatedWith (theme::ink, 0.25f));
+        g.fillRect ((float) volume.getX(), y - 0.75f, (float) volume.getWidth(), 1.5f);
     }
+
+    // Anywhere on it chooses it
+    void mouseDown (const juce::MouseEvent&) override    { view.select (stripTrack); }
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced (2);
-        nameButton.setBounds (area.removeFromTop (28));
-        auto bottom = area.removeFromBottom (30).reduced (5, 3);
+        auto area = getLocalBounds().reduced (4);
+        nameButton.setBounds (area.removeFromTop (32));
+        countText = area.removeFromTop (20);
+        auto bottom = area.removeFromBottom (34).reduced (2, 2);
         if (solo.isVisible())
         {
-            solo.setBounds (bottom.removeFromRight (24));
-            bottom.removeFromRight (3);
+            solo.setBounds (bottom.removeFromRight ((bottom.getWidth() - 4) / 2));
+            bottom.removeFromRight (4);
         }
-        mute.setBounds (bottom.removeFromRight (24));
-        levelText = bottom;
+        mute.setBounds (bottom);
+        area.reduce (4, 4);
 
-        constexpr int rowHeight = 17, faderSpace = 124;
-        area.removeFromTop (6);
-        rows = juce::jlimit (1, tracks::maxEffects, (area.getHeight() - faderSpace) / rowHeight);
-        auto list = area.removeFromTop (rows * rowHeight).reduced (4, 0);
-        for (int i = 0; i < tracks::maxEffects; ++i)
-        {
-            slots[(size_t) i]->setVisible (i < rows);
-            if (i < rows)
-                slots[(size_t) i]->setBounds (list.removeFromTop (rowHeight));
-        }
-
-        area.reduce (8, 6);
-        meter.setBounds (area.removeFromLeft (16));
-        auto knobs = area.removeFromRight (30);
-        volume.setBounds (area.withSizeKeepingCentre (juce::jmin (40, area.getWidth()), area.getHeight()));
+        auto knobs = area.removeFromRight (56);                      // wide enough for "Sidechain"
+        meter.setBounds (area.removeFromLeft (12).withTrimmedBottom (22));
+        levelText = area.removeFromBottom (22).withLeft (4).withRight (knobs.getX());
+        volume.setBounds (area.withSizeKeepingCentre (juce::jmin (44, area.getWidth()), area.getHeight()));
         if (gone.isVisible())
-            gone.setBounds (knobs.removeFromBottom (24).withSizeKeepingCentre (24, 24));
-        const auto each = juce::jmin (32, knobs.getHeight() / 4);
-        for (auto* knob : { &pan, &duck, &sends[0], &sends[1] })
+            gone.setBounds (knobs.removeFromBottom (30).withSizeKeepingCentre (30, 30));
+        const auto all = { &pan, &duck, &sends[0], &sends[1] };
+        const auto more = duck.isVisible() ? 11 : 0;                 // its name takes two lines
+        const auto each = juce::jmin (62, (knobs.getHeight() - more) / juce::jmax (1, (int) std::count_if (all.begin(), all.end(), [] (const KnobSlider* k) { return k->isVisible(); })));
+        for (auto* knob : all)
             if (knob->isVisible())
-                knob->setBounds (knobs.removeFromTop (each).withSizeKeepingCentre (juce::jmin (30, each - 1), juce::jmin (30, each - 1)));
+                knob->setBounds (knobs.removeFromTop (each + (knob == &duck ? more : 0)).withTrimmedBottom (4));
     }
 
     Meter meter;
@@ -330,10 +209,16 @@ private:
 
     MixerView& view;
     const int stripTrack;
-    int rows = 1;
-    juce::Rectangle<int> levelText;
-    juce::TextButton nameButton, mute { "M" }, solo { "S" }, gone { "X" };
-    std::vector<std::unique_ptr<Slot>> slots;
+    std::tuple<bool, double, size_t> drawn {};                // chosen, its level, and how many effects it has
+    juce::Rectangle<int> levelText, countText;
+    juce::String machine;
+    struct NameButton final : juce::TextButton
+    {
+        std::function<void()> onDoubleClick;
+        void mouseDoubleClick (const juce::MouseEvent&) override    { onDoubleClick(); }
+    };
+    NameButton nameButton;
+    juce::TextButton mute { "M" }, solo { "S" }, gone { "X" };
     KnobSlider volume, pan, duck;
     std::array<KnobSlider, tracks::numSends> sends;
 };
@@ -348,7 +233,7 @@ public:
             strips.push_back (std::make_unique<Strip> (v, t));
         scroll.setViewedComponent (&row, false);
         scroll.setScrollBarsShown (false, true);
-        scroll.setScrollBarThickness (10);
+        scroll.setScrollBarThickness (14);
         addAndMakeVisible (scroll);
     }
 
@@ -377,13 +262,13 @@ public:
                 parent != nullptr ? parent->addAndMakeVisible (strip) : strip.getParentComponent()->removeChildComponent (&strip);
         }
 
-        constexpr int gap = 6, least = 88;
+        constexpr int gap = 6, least = stripWidth - gap;
         const auto fits = (area.getWidth() + gap) / count >= least + gap;
         const auto each = fits ? juce::jmin (140.0, (double) (area.getWidth() + gap) / count) : (double) (least + gap);
         strips[tracks::master]->setBounds (area.removeFromRight ((int) each - gap));
         area.removeFromRight (gap);
         scroll.setBounds (area);
-        const auto height = area.getHeight() - (fits ? 0 : 14);
+        const auto height = area.getHeight() - (fits ? 0 : 18);
         row.setSize (fits ? area.getWidth() : (int) (each * (count - 1)) - gap, height);
         for (int i = 0; i + 1 < count; ++i)
         {
@@ -392,6 +277,18 @@ public:
         }
     }
 
+    // Brings one into sight
+    void showStrip (int t)
+    {
+        const auto& strip = *strips[(size_t) t];
+        if (strip.getParentComponent() != &row)
+            return;
+        const auto left = scroll.getViewPositionX(), wide = scroll.getViewWidth();
+        if (strip.getX() < left || strip.getRight() > left + wide)
+            scroll.setViewPosition (strip.getX() < left ? strip.getX() : strip.getRight() - wide, 0);
+    }
+
+    static constexpr int stripWidth = 114;                 // with the gap after it
     juce::Component row;
     juce::Viewport scroll;
     std::vector<std::unique_ptr<Strip>> strips;
@@ -401,75 +298,64 @@ private:
 };
 
 //==============================================================================
-class MixerView::OrderForm final : public Sheet
+// The chosen track's effects, in the order its sound goes through them
+class MixerView::Rack final : public Sheet
 {
 public:
-    explicit OrderForm (MixerView& v) : Sheet ("Effects", theme::pane), view (v)
+    explicit Rack (MixerView& v) : Sheet (""), view (v)
     {
-        for (const auto& group : groups)
-            for (const auto type : group.types)
-            {
-                auto& box = *boxes.emplace_back (std::make_unique<juce::ToggleButton> (EffectInfo::get (type).name));
-                box.setClickingTogglesState (false);
-                box.setWantsKeyboardFocus (false);
-                box.onClick = [this, type]
-                {
-                    const auto& effects = view.getTrack().effects;
-                    const auto last = std::find_if (effects.rbegin(), effects.rend(), [&] (const EffectSettings& e) { return e.type == type; });
-                    if (last != effects.rend())
-                        view.remove (view.track, last->id);
-                    else
-                        view.add (view.track, EffectSettings (type));
-                };
-                addAndMakeVisible (box);
-                types.push_back (type);
-            }
+        addAndMakeVisible (list);
+        list.onChoose = [this] (std::uint32_t id)
+        {
+            if (! view.closed)
+                return view.select (view.track, id);
+            view.effect = id;                                 // opening waits for the mouse to be let go, as it can move this list
+            view.browse (false);
+        };
+        list.onOpen = [this] (std::uint32_t id)
+        {
+            view.select (view.track, id);
+            view.openWindow (id);
+        };
+        list.onSwitch = [this] (std::uint32_t id) { view.editEffect (id, [] (EffectSettings& e) { e.on = ! e.on; }); };
+        list.onMove = [this] (std::uint32_t id, int to) { view.move (view.track, id, to); };
+        list.onMenu = [this] (std::uint32_t id, juce::Component& at) { view.showEffectMenu (view.track, id, at); };
+        setUpButton (*this, add, {}, [this] { view.isBrowsing() ? view.close() : view.browse (true); });
+        setUpButton (*this, presets, {}, [this] { view.onPresets (view.track, presets); });
+        setUpButton (*this, save, {}, [this] { view.onSavePreset (view.track, save); });
+        add.setTitle ("Add mixer effect");
+        add.getProperties().set ("go", true);
+        presets.setTitle ("Mixer presets");
+        save.setTitle ("Save mixer preset");
     }
 
     void refresh()
     {
         const auto& effects = view.getTrack().effects;
-        const auto full = effects.size() >= tracks::maxEffects;
-        setNote ("On " + view.names[(size_t) view.track] + (full ? " (full)" : ""));
-
-        for (size_t i = 0; i < boxes.size(); ++i)
-            boxes[i]->setToggleState (std::any_of (effects.begin(), effects.end(), [type = types[i]] (const EffectSettings& e) { return e.type == type; }), juce::dontSendNotification);
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        Sheet::paint (g);
-        g.setColour (theme::redText);
-        g.setFont (theme::heading (19.0f));
-        for (size_t i = 0; i < groups.size(); ++i)
-            g.drawText (groups[i].name, getColumn (i).removeFromTop (22), juce::Justification::centredLeft);
+        setHeading (view.names[(size_t) view.track]);
+        list.show (effects, view.isBrowsing() || view.closed ? 0 : view.effect);
+        add.setEnabled (effects.size() < tracks::maxEffects);
+        theme::setLit (add, view.isBrowsing());
+        save.setEnabled (! effects.empty());
     }
 
     void resized() override
     {
-        size_t longest = 0, box = 0;
-        for (const auto& group : groups)
-            longest = juce::jmax (longest, group.types.size());
-        for (size_t i = 0; i < groups.size(); ++i)
-        {
-            auto column = getColumn (i).withTrimmedTop (22);
-            const auto height = juce::jmin (32, column.getHeight() / (int) longest);
-            for (size_t row = 0; row < groups[i].types.size(); ++row)
-                boxes[box++]->setBounds (column.removeFromTop (height));
-        }
+        auto area = getLocalBounds().reduced (12, 10);
+        area.removeFromTop (34);
+        auto low = area.removeFromBottom (30);
+        save.setBounds (low.removeFromRight (low.getWidth() * 2 / 5));
+        presets.setBounds (low.withTrimmedRight (6));
+        area.removeFromBottom (8);
+        add.setBounds (area.removeFromTop (36));
+        area.removeFromTop (8);
+        list.setBounds (area);
     }
 
 private:
-    juce::Rectangle<int> getColumn (size_t i) const
-    {
-        const auto area = getContent();
-        const auto width = area.getWidth() / (int) groups.size();
-        return area.withX (area.getX() + width * (int) i).withWidth (width - 6);
-    }
-
     MixerView& view;
-    std::vector<std::unique_ptr<juce::ToggleButton>> boxes;
-    std::vector<EffectType> types;
+    EffectList list { tracks::maxEffects };
+    juce::TextButton add { "+ Add effect" }, presets { "Presets" }, save { "Save" };
 };
 
 //==============================================================================
@@ -491,19 +377,18 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto area = getLocalBounds().toFloat();
-        g.setColour (theme::ink);
-        g.fillRect (area);
+        theme::drawWell (g, area);
 
         g.setFont (theme::typed (11.0f));
         for (const auto& [hz, name] : { std::pair (100.0f, "100"), { 1000.0f, "1k" }, { 10000.0f, "10k" } })
         {
             const auto x = toX (hz);
-            g.setColour (theme::rule);
+            g.setColour (theme::low);
             g.fillRect (x, 0.0f, 1.0f, area.getHeight());
-            g.setColour (theme::faded);
+            g.setColour (theme::mid);
             g.drawText (name, (int) x + 3, getHeight() - 15, 40, 13, juce::Justification::centredLeft);
         }
-        g.setColour (theme::rule);
+        g.setColour (theme::low);
         for (const auto db : { -12.0f, 0.0f, 12.0f })
             g.fillRect (0.0f, toY (db), area.getWidth(), 1.0f);
 
@@ -518,19 +403,24 @@ public:
             const auto y = juce::jlimit (-4.0f, area.getHeight() + 4.0f, toY ((float) (20.0 * std::log10 (juce::jmax (1.0e-6, gain)))));
             x == 0 ? curve.startNewSubPath (0.0f, y) : curve.lineTo ((float) x, y);
         }
-        g.setColour (theme::bone);
-        g.strokePath (curve, juce::PathStrokeType (3.0f));
+        auto under = curve;
+        under.lineTo (area.getRight(), toY (0.0f));
+        under.lineTo (0.0f, toY (0.0f));
+        under.closeSubPath();
+        g.setColour (theme::accent.withAlpha (0.18f));
+        g.fillPath (under);
+        g.setColour (theme::accent);
+        g.strokePath (curve, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved));
 
         for (size_t i = 0; i < eqBands.size(); ++i)
         {
             const auto spot = juce::Rectangle<float> (14.0f, 14.0f).withCentre (getPoint ((int) i));
-            g.setColour ((int) i == band ? theme::red : theme::ink);
-            g.fillRect (spot);
-            g.setColour ((int) i == band ? theme::red : theme::bone);
-            g.drawRect (spot, 2.0f);
+            g.setColour ((int) i == band ? theme::accent : theme::back);
+            g.fillEllipse (spot);
+            g.setColour ((int) i == band ? theme::accent : theme::ink);
+            g.drawEllipse (spot.reduced (0.75f), 1.5f);
         }
-        g.setColour (theme::edge);
-        g.drawRect (area, 1.5f);
+        theme::frameWell (g, area);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -605,19 +495,29 @@ private:
 class MixerView::EffectPanel final : public Sheet
 {
 public:
-    explicit EffectPanel (MixerView& v) : Sheet ("", theme::pane), view (v)
+    explicit EffectPanel (MixerView& v) : Sheet (""), view (v)
     {
-        for (auto* child : std::initializer_list<juce::Component*> { &on, &removeButton, &curve, &openButton })
+        for (auto* child : std::initializer_list<juce::Component*> { &on, &closeButton, &removeButton, &curve, &picture, &openButton, &linkButton })
             addChildComponent (child);
-        setUpButton (*this, openButton, "Shows its curves, over the mixer", [this] { view.openShaper (view.effect); });
+        setUpButton (*this, openButton, {}, [this] { view.openWindow (view.effect); });
+        openButton.getProperties().set ("go", true);
 
+        setUpButton (*this, linkButton, {}, [this] { linkPitch(); });
+        theme::setKind ({ &linkButton }, theme::Key::toggle);
+        theme::setKind ({ &closeButton }, theme::Key::name);
+        linkButton.setVisible (false);
+        linkButton.setTitle ("Link pitch and formant");
+        picture.onChange = [this] (int p, float v) { set (p, v); };
         on.setTitle ("Effect on");
         on.setWantsKeyboardFocus (false);
         on.setClickingTogglesState (false);
         on.setTooltip ("Switch it off to compare, without losing its settings");
         on.onClick = [this] { view.editEffect (view.effect, [] (EffectSettings& e) { e.on = ! e.on; }); };
-        removeButton.setWantsKeyboardFocus (false);
-        removeButton.onClick = [this] { view.remove (view.track, view.effect); };
+        openButton.setTitle ("Open its window");
+        setUpButton (*this, removeButton, {}, [this] { view.remove (view.track, view.effect); });
+        removeButton.setTitle ("Remove effect");
+        setUpButton (*this, closeButton, {}, [this] { view.close(); });
+        closeButton.setTitle ("Close effect");
         curve.onChange = [this] (int p, float v) { set (p, v); };
         curve.onBand = [this] (int b) { band = b; refresh(); };
     }
@@ -627,22 +527,24 @@ public:
         const auto* e = view.getEffect();
         on.setVisible (e != nullptr);
         removeButton.setVisible (e != nullptr);
+        closeButton.setVisible (e != nullptr);
         curve.setVisible (e != nullptr && e->type == EffectType::eq);
-        openButton.setVisible (e != nullptr && e->type == EffectType::shaper);
+        openButton.setVisible (e != nullptr && getWindow (e->type) >= 0);
+        linkButton.setVisible (e != nullptr && e->type == EffectType::altarBoy);
+        picture.setVisible (e != nullptr && EffectPicture::exists (e->type));
 
         if (e == nullptr)
         {
             setHeading (view.names[(size_t) view.track]);
-            setMessage ("No effects here yet. Tick one above to add it.");
             sliders.clear();
+            cells.clear();                                    // or being resized would touch knobs that are gone
             shown = {};
             return;
         }
 
         const auto isEq = e->type == EffectType::eq;
         const auto& info = EffectInfo::get (e->type);
-        setHeading (juce::String (info.name) + " on " + view.names[(size_t) view.track]);
-        setMessage ({});
+        setHeading (info.name);
         on.setToggleState (e->on, juce::dontSendNotification);
 
         // Only build new controls for a different effect, so one being dragged isn't pulled away
@@ -651,12 +553,17 @@ public:
         {
             shown = wanted;
             sliders.clear();
+            cells.clear();
             const auto addSlider = [&] (int p)
             {
                 auto slider = std::make_unique<ParamSlider> (info.params[(size_t) p], e->values[(size_t) p]);
                 slider->onValueChange = [this, p, s = slider.get()] { set (p, (float) s->getValue()); };
+                slider->isKnob = ! isEq;
+                if (e->type == EffectType::autoTune && p == autoTuneKey)
+                    slider->say = [this, format = info.params[(size_t) p]] (float v) { return v < 0.5f ? "Song: " + view.songKey : format.format (v); };
                 slider->onAutomate = [this, p] { view.onAutomate ({ Target::What::effect, view.track, view.effect, p }); };
                 addAndMakeVisible (*slider);
+                cells.push_back (slider.get());
                 sliders.emplace_back (p, std::move (slider));
             };
 
@@ -669,14 +576,24 @@ public:
             }
             else
                 for (int p = 0; p < (int) info.params.size(); ++p)
-                    addSlider (p);
+                    if (getWindow (e->type) >= 0 && p != info.mixParam)
+                        continue;                                           // its window has the rest
+                    else if (e->type == EffectType::altarBoy && p == boyLink)
+                        cells.insert (cells.begin() + 1, &linkButton);      // between the two it links
+                    else
+                        addSlider (p);
             resized();
         }
 
         for (auto& [p, slider] : sliders)
-            slider->setValue (e->values[(size_t) p], juce::dontSendNotification);
+            slider->setValue (getShown (*e, p), juce::dontSendNotification);
+        if (e->type == EffectType::altarBoy)
+            linkButton.setToggleState (e->values[boyLink] > 0.5f, juce::dontSendNotification);
         curve.show (e->values, band);
-        repaint();
+        if (picture.isVisible())
+            picture.show (*e, view.bpm, view.keyNotes);
+        if (std::exchange (drawn, *e) != *e)
+            repaint();
     }
 
     void updateReduction (Engine& engine)
@@ -692,40 +609,51 @@ public:
     void paint (juce::Graphics& g) override
     {
         Sheet::paint (g);
-        if (const auto* e = view.getEffect(); e != nullptr && e->type == EffectType::autoTune)
-        {
-            g.setColour (theme::faded);
-            g.setFont (theme::typed (12.5f));
-            g.drawFittedText ("Your song is in " + view.songKey + ". Change that in the piano roll, or pick a key here.", getReductionArea(), juce::Justification::centredLeft, 1, 0.8f);
-        }
+        if (const auto* e = view.getEffect(); e != nullptr && e->type == EffectType::ott)
+            for (const auto& [name, column] : bandColumns)
+            {
+                theme::drawTray (g, column.toFloat(), false, 6.0f);
+                g.setColour (theme::mid);
+                g.setFont (theme::heading (15.0f));
+                g.drawText (name, column.withHeight (22), juce::Justification::centred);
+            }
         if (! showsReduction())
             return;
 
         auto area = getReductionArea();
-        g.setColour (theme::bone);
-        g.setFont (theme::heading (16.0f));
-        g.drawText ("Turning down", area.removeFromLeft (92), juce::Justification::centredLeft);
-        g.setFont (theme::typed (14.0f));
-        g.drawText (juce::String (reduction, 1) + " dB", area.removeFromRight (68), juce::Justification::centredRight);
-        area = area.withSizeKeepingCentre (area.getWidth(), 10);
-        g.setColour (theme::edge);
-        g.drawRect (area, 1);
-        g.setColour (theme::red);
-        g.fillRect (area.withWidth (juce::roundToInt ((float) area.getWidth() * juce::jmin (1.0f, reduction / 24.0f))));
+        g.setColour (theme::mid);
+        g.setFont (theme::heading (15.0f));
+        g.drawText ("Reduction", area.removeFromLeft (76), juce::Justification::centredLeft);
+        g.setFont (theme::typed (13.0f));
+        g.drawText (juce::String (reduction, 1) + " dB", area.removeFromRight (62), juce::Justification::centredRight);
+        theme::drawBar (g, area.toFloat().withSizeKeepingCentre ((float) area.getWidth(), 6.0f), 0.0f, juce::jmin (1.0f, reduction / 24.0f));
     }
 
     void resized() override
     {
-        auto top = getLocalBounds().reduced (20, 14).removeFromTop (30);
-        removeButton.setBounds (top.removeFromRight (76));
-        top.removeFromRight (10);
-        on.setBounds (top.removeFromRight (56));
+        auto top = getLocalBounds().reduced (14, 10).removeFromTop (28);
+        closeButton.setBounds (top.removeFromRight (30));
+        top.removeFromRight (6);
+        on.setBounds (top.removeFromRight (30));
+        top.removeFromRight (6);
+        removeButton.setBounds (top.removeFromRight (getButtonWidth (removeButton.getButtonText())));
 
         auto area = getContent();
         if (openButton.isVisible())
         {
-            openButton.setBounds (area.removeFromTop (34).removeFromLeft (150));
-            area.removeFromTop (12);
+            auto row = area.removeFromBottom (76);
+            openButton.setBounds (row.removeFromLeft (90).withSizeKeepingCentre (90, 32));
+            row.removeFromLeft (12);
+            for (auto& [p, slider] : sliders)
+                slider->setBounds (row.removeFromLeft (84).reduced (4, 0));
+            picture.setBounds (area.withTrimmedBottom (8));
+            if (! picture.isVisible())
+            {
+                openButton.setBounds (getContent().withSizeKeepingCentre (160, 44));
+                for (auto& [p, slider] : sliders)
+                    slider->setBounds (getContent().removeFromBottom (76).withSizeKeepingCentre (84, 76));
+            }
+            return;
         }
         if (curve.isVisible())
         {
@@ -738,15 +666,96 @@ public:
             return;
         }
 
-        if (const auto* e = view.getEffect(); showsReduction() || (e != nullptr && e->type == EffectType::autoTune))
+        bandColumns.clear();
+        if (showsReduction())
             area.removeFromBottom (24);
-        const auto count = (int) sliders.size(), numRows = (count + 1) / 2, columnWidth = (area.getWidth() - 24) / 2;
-        const auto height = juce::jmin (42, area.getHeight() / juce::jmax (1, numRows));
+        if (const auto* e = view.getEffect(); e != nullptr && e->type == EffectType::ott)
+            return layOutOtt (area);
+
+        // Knobs, all one size, in as few rows as they need
+        const auto count = (int) cells.size();
+        if (count == 0)
+            return;
+        const auto alone = ! picture.isVisible();
+        const auto [across, numRows] = getGrid (count, area.getWidth(), area.getHeight() - (alone ? 0 : 104));
+        const auto width = juce::jmin (132, area.getWidth() / across), height = juce::jlimit (58, 112, (area.getHeight() - (alone ? 0 : 104)) / numRows);
+        if (! alone)
+        {
+            picture.setBounds (area.removeFromTop (juce::jlimit (96, 190, area.getHeight() - height * numRows - 8)));
+            area.removeFromTop (8);
+        }
+        const auto knobs = area;
         for (int i = 0; i < count; ++i)
-            sliders[(size_t) i].second->setBounds (area.getX() + (i / numRows) * (columnWidth + 24), area.getY() + (i % numRows) * height, columnWidth, height - 6);
+        {
+            const auto cell = juce::Rectangle<int> (knobs.getX() + (i % across) * width, knobs.getY() + (i / across) * height, width, height).reduced (3, 2);
+            cells[(size_t) i]->setBounds (cells[(size_t) i] == &linkButton ? cell.withTrimmedBottom (28).withSizeKeepingCentre (juce::jmin (58, cell.getWidth()), 28) : cell);
+        }
     }
 
 private:
+    static constexpr int autoTuneKey = 2, boyPitch = 0, boyFormant = 1, boyLink = 2;
+
+    // Linked, the formant is kept as how far it is from the pitch, and shown as where that puts it
+    static float getShown (const EffectSettings& e, int p)
+    {
+        const auto linked = e.type == EffectType::altarBoy && p == boyFormant && e.values[boyLink] > 0.5f;
+        return linked ? juce::jlimit (-12.0f, 12.0f, e.values[boyFormant] + e.values[boyPitch]) : e.values[(size_t) p];
+    }
+
+    // Brings them together, so one moves with the other from here on. Turned off, both stay where they are.
+    void linkPitch()
+    {
+        view.editEffect (view.effect, [] (EffectSettings& e)
+        {
+            const auto on = e.values[boyLink] > 0.5f;
+            e.values[boyFormant] = on ? getShown (e, boyFormant) : 0.0f;
+            e.values[boyLink] = on ? 0.0f : 1.0f;
+        });
+    }
+
+    // What works on all of it on top, and a column for each band under it
+    void layOutOtt (juce::Rectangle<int> area)
+    {
+        const auto place = [this] (const char* key, juce::Rectangle<int> where)
+        {
+            const auto& params = EffectInfo::get (EffectType::ott).params;
+            for (auto& [p, slider] : sliders)
+                if (juce::String (params[(size_t) p].key) == key)
+                {
+                    slider->setBounds (where.reduced (3, 2));
+                    if (slider->name.length() > 2 && slider->name[slider->name.length() - 2] == ' ')    // the column says which band
+                        slider->name = slider->name.dropLastCharacters (2);
+                }
+        };
+        constexpr std::array<const char*, 7> whole { "depth", "time", "up", "down", "inGain", "outGain", "clean" };
+        const auto height = juce::jlimit (62, 104, area.getHeight() / 4);
+        for (size_t n = 0; n < whole.size();)
+        {
+            auto line = area.removeFromTop (height);
+            const auto across = n == 0 ? 4 : 3;
+            const auto width = juce::jmin (132, line.getWidth() / 4);
+            for (int i = 0; i < across; ++i)
+                place (whole[n++], line.removeFromLeft (width));
+        }
+        area.removeFromTop (6);
+        const std::array<std::pair<const char*, const char*>, 3> bands { { { "Low", "L" }, { "Mid", "M" }, { "High", "H" } } };
+        for (int left = 3; const auto& [name, letter] : bands)
+        {
+            auto column = area.removeFromLeft ((area.getWidth() - 6 * (left - 1)) / left);
+            area.removeFromLeft (6);
+            --left;
+            column.setHeight (juce::jmin (column.getHeight(), 190));
+            bandColumns.emplace_back (name, column);
+            column.removeFromTop (18);
+            for (const auto& pair : { std::pair ("gain", "thresh"), { "up", "down" } })
+            {
+                auto line = column.removeFromTop (pair.first == std::string_view ("gain") ? column.getHeight() - juce::jmin (54, column.getHeight() / 2) : column.getHeight());    // switches need less
+                place ((juce::String (pair.first) + letter).toRawUTF8(), line.removeFromLeft (line.getWidth() / 2));
+                place ((juce::String (pair.second) + letter).toRawUTF8(), line);
+            }
+        }
+    }
+
     bool showsReduction() const
     {
         const auto* e = view.getEffect();
@@ -759,54 +768,152 @@ private:
 
     void set (int p, float value)
     {
-        view.editEffect (view.effect, [p, value] (EffectSettings& e) { e.values[(size_t) p] = value; });
+        view.editEffect (view.effect, [p, value] (EffectSettings& e)
+        {
+            if (e.type == EffectType::altarBoy && p == boyFormant && e.values[boyLink] > 0.5f)
+                e.values[boyPitch] = juce::jlimit (-12.0f, 12.0f, value - e.values[boyFormant]);
+            else
+                e.values[(size_t) p] = value;
+        });
     }
 
     MixerView& view;
-    juce::ToggleButton on { "On" };
-    juce::TextButton removeButton { "Remove" }, openButton { "Open the shaper" };
+    juce::ToggleButton on;
+    juce::TextButton closeButton { "X" }, removeButton { "Remove" }, openButton { "Open" }, linkButton { "Link" };
+    std::vector<juce::Component*> cells;                  // the knobs and anything among them, in order
+    EffectView picture;
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> bandColumns;
     EqCurve curve;
     int band = 2;
     std::pair<std::uint32_t, int> shown {};
+    std::optional<EffectSettings> drawn;
     std::vector<std::pair<int, std::unique_ptr<ParamSlider>>> sliders;
     float reduction = 0.0f;
 };
 
 //==============================================================================
 MixerView::MixerView()
-    : strips (std::make_unique<StripSheet> (*this)), form (std::make_unique<OrderForm> (*this)), panel (std::make_unique<EffectPanel> (*this))
+    : strips (std::make_unique<StripSheet> (*this)), rack (std::make_unique<Rack> (*this)), panel (std::make_unique<EffectPanel> (*this))
 {
     addAndMakeVisible (*strips);
-    addAndMakeVisible (*form);
+    addAndMakeVisible (*rack);
     addAndMakeVisible (*panel);
-    addChildComponent (shaper);
-    shaper.setTitle ("Shaper");
+    addChildComponent (picker);
+    picker.onPick = [this] (EffectType type) { add (track, EffectSettings (type)); };
+    picker.onClose = [this] { close(); };
     shaper.onEdit = [this] (std::function<void (ShaperSettings&)> change)
     {
-        editEffect (shaperOpen, [&] (EffectSettings& e)
+        editEffect (opened[shaperWindow], [&] (EffectSettings& e)
         {
             auto s = e.rack.get();
             change (s);
             e.rack.set (std::move (s));
         });
     };
-    shaper.onMix = [this] (float v) { editEffect (shaperOpen, [v] (EffectSettings& e) { e.values[0] = v; }); };
-    shaper.onSwitch = [this] { editEffect (shaperOpen, [] (EffectSettings& e) { e.on = ! e.on; }); };
-    shaper.onClose = [this] { openShaper (0); };
-    shaper.onAutomateMix = [this] { onAutomate ({ Target::What::effect, track, shaperOpen, 0 }); };
+    shaper.onMix = [this] (float v) { editEffect (opened[shaperWindow], [v] (EffectSettings& e) { e.values[0] = v; }); };
+    const auto flip = [this] (int window) { return [this, window] { editEffect (opened[(size_t) window], [] (EffectSettings& e) { e.on = ! e.on; }); }; };
+    const auto edit = [this] (int window) { return [this, window] (std::function<void (EffectSettings&)> change) { editEffect (opened[(size_t) window], std::move (change)); }; };
+    shaper.onSwitch = flip (shaperWindow);
+    shaper.onAutomateMix = [this] { onAutomate ({ Target::What::effect, findChannel (opened[shaperWindow]), opened[shaperWindow], 0 }); };
+    eq.onSwitch = flip (eqWindow);
+    eq.onAutomate = [this] (int p) { onAutomate ({ Target::What::effect, findChannel (opened[eqWindow]), opened[eqWindow], p }); };
+    eq.onChange = [this] (std::vector<std::pair<int, float>> list)
+    {
+        editEffect (opened[eqWindow], [&] (EffectSettings& e) { for (const auto& [p, v] : list) e.values[(size_t) p] = v; });
+    };
+    tonalBalance.onSwitch = flip (tonalWindow);
+    tonalBalance.onEdit = edit (tonalWindow);
+    loudness.onSwitch = flip (loudnessWindow);
+    loudness.onEdit = edit (loudnessWindow);
 }
 
-void MixerView::openShaper (std::uint32_t id)
+int MixerView::getWindow (EffectType type)
 {
-    shaperOpen = id;
-    refresh();
+    switch (type)
+    {
+        case EffectType::shaper:     return shaperWindow;
+        case EffectType::dynamicEq:  return eqWindow;
+        case EffectType::tonal:      return tonalWindow;
+        case EffectType::loudness:   return loudnessWindow;
+        default:                     return -1;
+    }
 }
 
-bool MixerView::handleKey (const juce::KeyPress& key)    { return shaper.isVisible() && shaper.handleKey (key); }
+juce::Component& MixerView::getContent (int window)
+{
+    const std::array<juce::Component*, numWindows> all { &shaper, &eq, &tonalBalance, &loudness };
+    return *all[(size_t) window];
+}
+
+void MixerView::openWindow (std::uint32_t id)
+{
+    const auto channel = findChannel (id);
+    if (channel < 0)
+        return;
+    const auto& effects = settings.tracks[(size_t) channel].effects;
+    const auto window = getWindow (effects[(size_t) indexOf (effects, id)].type);
+    if (window < 0)
+        return;
+    opened[(size_t) window] = id;
+    refresh();
+    if (opened[(size_t) window] != 0)
+        onWindow (window, true);
+}
+
+void MixerView::showWindows()
+{
+    for (int w = 0; w < numWindows; ++w)
+    {
+        auto& id = opened[(size_t) w];
+        if (id == 0)
+            continue;
+        const auto channel = findChannel (id);
+        if (channel < 0)
+        {
+            id = 0;
+            onWindow (w, false);
+            continue;
+        }
+        const auto& effects = settings.tracks[(size_t) channel].effects;
+        const auto& e = effects[(size_t) indexOf (effects, id)];
+        switch (w)
+        {
+            case shaperWindow:    shaper.show (e); break;
+            case eqWindow:        eq.show (e); break;
+            case tonalWindow:     tonalBalance.show (e); break;
+            case loudnessWindow:  loudness.show (e); break;
+        }
+    }
+}
+
+int MixerView::findChannel (std::uint32_t id) const
+{
+    for (int t = 0; t < tracks::count; ++t)
+        if (indexOf (settings.tracks[(size_t) t].effects, id) >= 0)
+            return t;
+    return -1;
+}
+
+juce::String MixerView::getTitle (int window) const
+{
+    constexpr std::array<EffectType, numWindows> types { EffectType::shaper, EffectType::dynamicEq, EffectType::tonal, EffectType::loudness };
+    const auto channel = findChannel (opened[(size_t) window]);
+    const juce::String name (EffectInfo::get (types[(size_t) window]).name);
+    return channel < 0 ? name : name + " on " + names[(size_t) channel];
+}
 
 MixerView::~MixerView() = default;
 
 void MixerView::showTrack (int t)    { select (t); }
+
+void MixerView::showEffect (std::uint32_t id)
+{
+    if (const auto channel = findChannel (id); channel >= 0)
+    {
+        select (channel, id);
+        openWindow (id);
+    }
+}
 
 const EffectSettings* MixerView::getEffect() const
 {
@@ -814,13 +921,18 @@ const EffectSettings* MixerView::getEffect() const
     return index < 0 ? nullptr : &getTrack().effects[(size_t) index];
 }
 
-void MixerView::setMixer (const MixerSettings& s, const std::vector<int>& tracksShown, std::vector<juce::String> trackNames, const juce::String& key)
+void MixerView::setMixer (const MixerSettings& s, const std::vector<int>& tracksShown, std::vector<juce::String> trackNames, const juce::String& key, int notes, double tempo)
 {
     songKey = key;
+    keyNotes = notes;
+    bpm = tempo;
     names = std::move (trackNames);
     settings = s;
     if (std::exchange (shown, tracksShown) != tracksShown)
+    {
+        resized();
         strips->layOut();
+    }
     if (std::find (shown.begin(), shown.end(), track) == shown.end())
         track = tracks::master;
     refresh();
@@ -831,22 +943,42 @@ void MixerView::refresh()
     if (getEffect() == nullptr)
         effect = getTrack().effects.empty() ? 0 : getTrack().effects.front().id;
 
+    if (getTrack().effects.empty() && std::exchange (browsing, false))
+        closed = false;                                    // it's what shows anyway
+    if (std::exchange (wasOpen, isPanelOpen()) != isPanelOpen())
+        resized();
     strips->refresh();
-    form->refresh();
+    rack->refresh();
     panel->refresh();
+    picker.setCanClose (true);
+    picker.setVisible (isBrowsing());
+    panel->setVisible (! isBrowsing() && ! closed);
 
-    const auto* e = getEffect();
-    if (e == nullptr || e->id != shaperOpen || e->type != EffectType::shaper)
-        shaperOpen = 0;
-    shaper.setVisible (shaperOpen != 0);
-    if (shaperOpen != 0)
-        shaper.show (*e, names[(size_t) track]);
+    showWindows();
 }
 
 void MixerView::select (int newTrack, std::uint32_t newEffect)
 {
+    if (track != newTrack || newEffect != 0)
+        browsing = false;
+    closed = closed && newEffect == 0;
     track = newTrack;
-    effect = newEffect;
+    effect = newEffect != 0 ? newEffect : effect;
+    refresh();
+    strips->showStrip (track);
+}
+
+void MixerView::browse (bool on)
+{
+    browsing = on;
+    refresh();
+}
+
+void MixerView::close()
+{
+    // From the ones to add, back to the effect that was there
+    if (! std::exchange (browsing, false))
+        closed = true;
     refresh();
 }
 
@@ -874,12 +1006,17 @@ void MixerView::add (int t, EffectSettings e)
     track = t;
     editTrack (t, [&] (TrackSettings& s) { s.effects.push_back (e); });
     select (t, e.id);
-    if (e.type == EffectType::shaper)
-        openShaper (e.id);
+    openWindow (e.id);
 }
 
 void MixerView::remove (int t, std::uint32_t id)
 {
+    // The one after it is worked on next
+    if (const auto& all = settings.tracks[(size_t) t].effects; id == effect && all.size() > 1)
+    {
+        const auto at = (size_t) indexOf (all, id);
+        effect = all[at + 1 < all.size() ? at + 1 : at - 1].id;
+    }
     editTrack (t, [id] (TrackSettings& s) { std::erase_if (s.effects, [id] (const EffectSettings& e) { return e.id == id; }); });
 }
 
@@ -894,17 +1031,19 @@ void MixerView::move (int t, std::uint32_t id, int newIndex)
         s.effects.erase (s.effects.begin() + from);
         s.effects.insert (s.effects.begin() + to, moving);
     });
-    select (t, id);
+    if (! closed)
+        select (t, id);
 }
 
-void MixerView::showSlotMenu (int t, std::uint32_t id, juce::Component& at)
+void MixerView::showEffectMenu (int t, std::uint32_t id, juce::Component& at)
 {
     const auto& effects = settings.tracks[(size_t) t].effects;
     const auto index = indexOf (effects, id);
     if (index < 0)
         return;
 
-    select (t, id);
+    if (! closed)
+        select (t, id);
     juce::PopupMenu menu;
     menu.addItem (effects[(size_t) index].on ? "Switch off" : "Switch on", [this, id] { editEffect (id, [] (EffectSettings& e) { e.on = ! e.on; }); });
     menu.addItem ("Move up", index > 0, false, [this, t, id, index] { move (t, id, index - 1); });
@@ -919,41 +1058,37 @@ void MixerView::showSlotMenu (int t, std::uint32_t id, juce::Component& at)
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (at));
 }
 
-void MixerView::showAddMenu (int t, juce::Component& at)
-{
-    select (t);
-    juce::PopupMenu menu;
-    for (const auto& group : groups)
-    {
-        juce::PopupMenu effects;
-        for (const auto type : group.types)
-            effects.addItem (EffectInfo::get (type).name, [this, t, type] { add (t, EffectSettings (type)); });
-        menu.addSubMenu (group.name, effects, getTrack().effects.size() < tracks::maxEffects);
-    }
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (at));
-}
-
 void MixerView::updateMeters (Engine& engine)
 {
     for (int t = 0; t < tracks::count; ++t)
         strips->strips[(size_t) t]->meter.update (engine.takeTrackPeak (t));
     panel->updateReduction (engine);
-    if (shaper.isVisible())
-        shaper.update (engine.getScope (shaperOpen).get());
+    if (const auto id = opened[shaperWindow]; id != 0)
+        shaper.update (engine.getScope (id).get());
+    if (const auto id = opened[eqWindow]; id != 0)
+        eq.update (engine.getSound (id).get());
+    if (const auto id = opened[tonalWindow]; id != 0)
+        tonalBalance.update (engine.getSound (id).get());
+    if (const auto id = opened[loudnessWindow]; id != 0)
+        loudness.update (engine.getLoudness (id));
 }
 
 void MixerView::resized()
 {
-    constexpr int gap = 10;
-    auto area = getLocalBounds().reduced (10, 6);
-    auto right = area.removeFromRight (juce::jlimit (560, 780, area.getWidth() * 45 / 100));
+    // What the strips don't need goes to the effects
+    constexpr int gap = 8;
+    auto area = getLocalBounds().reduced (10, 8);
+    const auto wanted = (int) shown.size() * StripSheet::stripWidth;
+    auto right = area.removeFromRight (juce::jlimit (juce::jmin (690, area.getWidth() * 60 / 100), juce::jmax (690, juce::jmin (940, area.getWidth() * 70 / 100)), area.getWidth() - wanted - gap));
     area.removeFromRight (gap);
+    const auto rackWidth = juce::jlimit (176, 220, right.getWidth() * 26 / 100);
+    if (! isPanelOpen())                                      // its room goes to any strips that need it
+        area.setWidth (juce::jlimit (area.getWidth(), right.getRight() - rackWidth - gap - area.getX(), wanted));
     strips->setBounds (area);
-    form->setBounds (right.removeFromTop (juce::jlimit (204, 276, right.getHeight() * 50 / 100)));
-    right.removeFromTop (gap);
+    rack->setBounds (right.withX (area.getRight() + gap).withWidth (rackWidth));
+    right.removeFromLeft (rackWidth + gap);
     panel->setBounds (right);
-    shaper.setBounds (getLocalBounds().reduced (10, 6));
-    strips->refresh();   // how many slots fit may have changed
+    picker.setBounds (right);
 }
 
 } // namespace deadbeat

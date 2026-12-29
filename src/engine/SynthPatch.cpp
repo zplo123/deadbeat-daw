@@ -1,4 +1,6 @@
 #include "SynthPatch.h"
+#include "Comb.h"
+#include "Mixer.h"
 #include <complex>
 
 namespace deadbeat
@@ -45,6 +47,11 @@ namespace
         {
             const auto name = "Macro " + juce::String (i + 1);
             all[(size_t) (param::macros + i)] = { "m" + juce::String (i + 1), name, name, 0.0f };
+        }
+        for (int i = 0; i < param::numOscs; ++i)
+        {
+            const juce::String n (i + 1);
+            fill (param::grainMotion (i), "o" + n, "Osc " + n, { { "motion", "Motion", 0.5f }, { "shift", "Shift", 0.5f } });
         }
         all[param::glide] = { "glide", "Glide", "Glide", 0.0f };
         all[param::volume] = { "vol", "Volume", "Volume", 0.8f };
@@ -264,7 +271,18 @@ juce::var SynthPatch::toVar() const
     {
         return juce::Array<juce::var> { sourceKeys[(size_t) l.source], ParamInfo::get (l.target).key, (double) l.amount };
     }));
+    if (! effects.empty())
+    {
+        root->setProperty ("effects", effectsToVar (effects));
+        root->setProperty ("effectsOn", effectsOn);
+    }
     return root;
+}
+
+void SynthPatch::renewEffects()
+{
+    for (auto& e : effects)
+        e.id = EffectSettings::newId();
 }
 
 SynthPatch SynthPatch::fromVar (const juce::var& root)
@@ -297,6 +315,8 @@ SynthPatch SynthPatch::fromVar (const juce::var& root)
     p.subShape = choiceFrom (root["sub"], subChoices, 0);
     p.noiseType = choiceFrom (root["noise"], noiseChoices, 0);
     p.mono = (bool) root["oneNote"];
+    p.effects = effectsFromVar (root["effects"]);
+    p.effectsOn = ! root["effectsOn"].isBool() || (bool) root["effectsOn"];
 
     for (int i = 0; i < param::numMacros; ++i)
         if (const auto named = itemOf (root["macros"], i).toString().substring (0, 24); named.isNotEmpty())
@@ -348,6 +368,8 @@ const ParamInfo& ParamInfo::get (int index)
 juce::String paramName (const SynthPatch& p, int index)
 {
     const auto macro = index - param::macros;
+    if (index < param::sub && index % param::perOsc == param::pos && p.warp[(size_t) (index / param::perOsc)] == Warp::grain)
+        return "Index";
     return macro >= 0 && macro < param::numMacros ? p.macros[(size_t) macro] : ParamInfo::get (index).name;
 }
 
@@ -376,8 +398,15 @@ juce::String paramText (const SynthPatch& p, int index, float v)
         return index % perOsc == unison ? juce::String (toUnison (v)) : percent;
     if (index >= filters && index < envs && (index - filters) % perFilter == cutoff)
     {
-        if (p.filter[(size_t) ((index - filters) / perFilter)] == FilterType::vowel)
+        const auto f = (index - filters) / perFilter, type = p.filter[(size_t) f];
+        if (type == FilterType::vowel || type == FilterType::combVowel)
             return std::array { "oo", "oh", "ah", "eh", "ee" }[(size_t) juce::roundToInt (v * 4.0f)];
+        if (isTunedComb (type) && p.values[(size_t) filter (f, follow)] > 0.995f)
+        {
+            // Following the note, what matters is how far it is from it
+            const auto semitones = 12.0f * std::log2 (toHz (v) / 261.63f);
+            return (semitones > 0.05f ? "+" : "") + juce::String (std::abs (semitones) < 0.05f ? 0.0f : semitones, 1) + "st";
+        }
         const auto hz = toHz (v);
         return hz < 1000.0f ? juce::String (juce::roundToInt (hz)) + "Hz" : juce::String (hz / 1000.0f, 1) + "k";
     }
@@ -385,6 +414,9 @@ juce::String paramText (const SynthPatch& p, int index, float v)
         return (index - envs) % perEnv == sustain ? percent : time();
     if (index >= lfos && index < macros)
         return (index - lfos) % perLfo == rate ? juce::String (std::array { "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/8T", "1/16", "1/32" }[(size_t) juce::roundToInt (v * 8.0f)]) : time();
+    if (index >= grains)
+        return (index - grains) % 2 == 0 ? (v <= 0.0f ? juce::String ("Still") : juce::String (juce::roundToInt (toGrainSpeed (v) * 100.0f)) + "%")
+                                         : (v > 0.501f ? "+" : "") + juce::String (juce::roundToInt (v * 48.0f - 24.0f)) + "st";
     if (index == glide)
         return v <= 0.0f ? juce::String ("Off") : time();
     return percent;
@@ -428,6 +460,11 @@ std::array<float, 3> vowelHz (float cutoff)
 
 float filterDb (int type, float cutoff, float reso, float hz)
 {
+    if (isTunedComb (type))
+        return Comb::getDb ((Comb::Kind) (type - FilterType::combPlus), toHz (cutoff), reso, combDamping (type), hz);
+    if (type == FilterType::combVowel)                       // drawn as it would be for the C below the middle one
+        return filterDb (FilterType::vowel, cutoff, reso, hz) + Comb::getDb (Comb::plus, 130.81f, reso, combDamping (type), hz);
+
     using Complex = std::complex<float>;
     const auto db = [] (Complex h) { return 20.0f * std::log10 (juce::jmax (1.0e-4f, std::abs (h))); };
     const auto x = hz / toHz (cutoff);

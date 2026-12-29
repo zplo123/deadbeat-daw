@@ -1,3 +1,5 @@
+#include "DynamicEq.h"
+#include "Loudness.h"
 #include "EffectParts.h"
 
 namespace deadbeat
@@ -223,17 +225,70 @@ const EffectInfo& EffectInfo::get (EffectType type)
             { "note",     "Note",      24, 72, 48, 48, U::note },
             { "chord",    "Chord",     0, 4, 2, 2, U::choice, { "One note", "Fifth", "Minor", "Major", "Octaves" } },
             { "breath",   "Breath",    0, 100, 15, 50, U::percent },
-            { "speed",    "Speed",     2, 200, 20, 30, U::ms },
             { "tone",     "Brightness", -100, 100, 20, 0, U::percent },
-            { "output",   "Output",    -24, 24, 6, 0, U::dB },
-            { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 6 },
+            { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 4 },
         { "autoTune", "Auto-tune", {
             { "tune",     "Tune",      0, 100, 100, 50, U::percent },
             { "speed",    "Speed",     0, 100, 100, 50, U::percent },
             { "key",      "Key",       0, 25, 0, 12.5f, U::choice, parts::tuneKeys },
             { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 3 },
-        { "shaper", "Shaper", {
+        { "shaper", "Shaper Cox", {
             { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 0 },
+        { "altarBoy", "Altar Boy", {
+            { "pitch",    "Pitch",     -12, 12, 0, 0, U::semitones },
+            { "formant",  "Formant",   -12, 12, 0, 0, U::semitones },
+            { "link",     "Link",      0, 1, 0, 0.5f, U::choice, { "Off", "On" } },
+            { "mode",     "Mode",      0, 2, 0, 1, U::choice, { "Transpose", "Quantize", "Robot" } },
+            { "drive",    "Drive",     0, 10, 0, 5, U::plain },
+            { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 5 },
+        { "ott", "OTT", {
+            { "depth",       "Depth",       0, 100, 100, 50, U::percent },
+            { "time",        "Time",        0, 1000, 100, 100, U::percent },
+            { "inGain",      "In gain",     -48, 19, 0, 0, U::dB },
+            { "outGain",     "Out gain",    -48, 19, 0, 0, U::dB },
+            { "up",          "Upward",      0, 200, 100, 100, U::percent },
+            { "down",        "Downward",    0, 200, 100, 100, U::percent },
+            { "clean",       "Clean", 0, 1, 0, 0.5f, U::choice, { "Off", "On" } },
+            { "gainL",       "Gain L",      -60, 6, 0, 0, U::dB },
+            { "gainM",       "Gain M",      -60, 6, 0, 0, U::dB },
+            { "gainH",       "Gain H",      -60, 6, 0, 0, U::dB },
+            { "threshL",     "Thresh L",    0, 200, 100, 100, U::percent },
+            { "threshM",     "Thresh M",    0, 200, 100, 100, U::percent },
+            { "threshH",     "Thresh H",    0, 200, 100, 100, U::percent },
+            { "upL",         "Up L",        0, 1, 1, 0.5f, U::choice, { "Off", "On" } },
+            { "upM",         "Up M",        0, 1, 1, 0.5f, U::choice, { "Off", "On" } },
+            { "upH",         "Up H",        0, 1, 1, 0.5f, U::choice, { "Off", "On" } },
+            { "downL",       "Down L",      0, 1, 1, 0.5f, U::choice, { "Off", "On" } },
+            { "downM",       "Down M",      0, 1, 1, 0.5f, U::choice, { "Off", "On" } },
+            { "downH",       "Down H",      0, 1, 1, 0.5f, U::choice, { "Off", "On" } } } },
+        dyn::makeInfo(),
+        { "tonal", "Tonal Balance", {
+            { "view",     "View",      0, 1, 0, 0.5f, U::choice, { "Broad", "Fine" } },
+            { "average",  "Average",   0, 2, 1, 1, U::choice, { "3 s", "10 s", "30 s" } },
+            { "listen",   "Listen",    0, 4, 0, 2, U::choice, { "Off", "Low", "Low mid", "High mid", "High" } } } },
+        { "loudness", "Loudness Meter", {
+            { "target",   "Target",    0, 9, 0, 4.5f, U::choice, [] { juce::StringArray names; for (const auto& t : loud::targets()) names.add (t.name); return names; }() },
+            { "level",    "Loudness",  -36, 0, -9, -14, U::dB },
+            { "ceiling",  "True peak", -6, 0, -1, -2, U::dB },
+            { "span",     "Shows",     0, 3, 1, 1.5f, U::choice, { "15 s", "1 min", "4 min", "10 min" } },
+            { "restart",  "Restart on play", 0, 1, 1, 0.5f, U::choice, { "Off", "On" } } } },
+        { "comb", "Comb Filter", {
+            { "type1",    "Type 1",    0, 4, 0, 2, U::choice, { "Comb +", "Comb -", "Flanger", "Metal", "String" } },
+            { "tune1",    "Tune 1",    24, 108, 60, 66, U::note },
+            { "feedback1", "Ring 1",   0, 100, 65, 50, U::percent },
+            { "damp1",    "Damping 1", 0, 100, 15, 50, U::percent },
+            { "type2",    "Type 2",    0, 5, 0, 2.5f, U::choice, { "Off", "Comb +", "Comb -", "Flanger", "Metal", "String" } },
+            { "tune2",    "Tune 2",    24, 108, 67, 66, U::note },
+            { "feedback2", "Ring 2",   0, 100, 65, 50, U::percent },
+            { "damp2",    "Damping 2", 0, 100, 15, 50, U::percent },
+            { "route",    "Order",     0, 1, 0, 0.5f, U::choice, { "In a row", "Side by side" } },
+            { "drive",    "Drive",     0, 100, 0, 50, U::percent },
+            { "rate",     "Rate",      0, 11, 6, 5.5f, U::choice, parts::syncNames },
+            { "motion",   "Motion",    -48, 48, 0, 0, U::semitones },
+            { "shape",    "Shape",     0, 3, 0, 1.5f, U::choice, { "Round", "Falling", "Rising", "Steps" } },
+            { "spread",   "Spread",    0, 100, 0, 50, U::percent },
+            { "follow",   "Follow the note", 0, 1, 1, 0.5f, U::choice, { "Off", "On" } },
+            { "mix",      "Mix",       0, 100, 100, 50, U::percent } }, 15 },
     } };
     return all[(size_t) type];
 }
@@ -247,16 +302,18 @@ std::optional<EffectType> EffectInfo::fromKey (const juce::String& key)
     return {};
 }
 
-const std::array<EffectGroup, 6>& EffectGroup::all()
+const std::vector<EffectGroup>& EffectGroup::all()
 {
     using E = EffectType;
-    static const std::array<EffectGroup, 6> groups { {
-        { "Tone",     { E::eq, E::threeBand, E::tilt, E::filter, E::exciter } },
-        { "Dynamics", { E::compressor, E::multiband, E::limiter, E::gate, E::transient } },
+    static const std::vector<EffectGroup> groups {               // Multiband and Shimmer are left out. Older projects can still have them.
+        { "Shaper",   { E::shaper } },
+        { "Tone",     { E::dynamicEq, E::eq, E::threeBand, E::tilt, E::filter, E::comb, E::exciter } },
+        { "Dynamics", { E::ott, E::compressor, E::limiter, E::gate, E::transient } },
+        { "Meters",   { E::tonal, E::loudness } },
         { "Dirt",     { E::saturator, E::distortion, E::bitcrusher, E::tape, E::clipper } },
-        { "Space",    { E::reverb, E::convolver, E::delay, E::pingPong, E::shimmer } },
-        { "Motion",   { E::shaper, E::chorus, E::flanger, E::phaser, E::tremolo, E::autoPan } },
-        { "Weird",    { E::autoTune, E::pitchShift, E::ringMod, E::stutter, E::vinyl, E::vocoder } } } };
+        { "Space",    { E::reverb, E::convolver, E::delay, E::pingPong } },
+        { "Motion",   { E::chorus, E::flanger, E::phaser, E::tremolo, E::autoPan } },
+        { "Weird",    { E::autoTune, E::altarBoy, E::pitchShift, E::ringMod, E::stutter, E::vinyl, E::vocoder } } };
     return groups;
 }
 

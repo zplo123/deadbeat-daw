@@ -269,6 +269,125 @@ namespace
     };
 
     //==========================================================================
+    // Over the top: three bands, each pushed down from above and up from below, hard. Every number here was measured from Xfer's OTT.
+    class Ott final : public Effect
+    {
+    public:
+        Ott() : Effect (EffectType::ott) {}
+
+    private:
+        enum { depth, time, inGain, outGain, up, down, clean, gains, thresholds = gains + 3, ups = thresholds + 3, downs = ups + 3 };
+        static constexpr int ahead = 2;                      // the loudness is known this many samples early
+
+        void allocate() override    { latency = ahead; }
+
+        void clear() override
+        {
+            state = {};
+            levels = {};
+            starting = true;
+        }
+
+        void update() override
+        {
+            // Clean splits a little higher at higher sample rates
+            const auto shift = values[clean] > 0.5f ? rate / 44100.0 : 1.0;
+            const auto a = 88.3 * shift, b = 2500.0 * shift;
+            cuts = { makeCut (false, a, 0.70710678, rate), makeCut (true, a, 0.70710678, rate), makeCut (false, b, 0.70710678, rate), makeCut (true, b, 0.70710678, rate) };
+
+            const auto amount = values[depth] * 0.01f, span = juce::jmax (0.01f, values[time] * 0.01f);
+            average = 1.0f - decay (0.010, rate);
+            attack = span / (span + 0.01f);
+            constexpr float boosts[] { 10.3f, 5.7f, 10.3f }, falls[] { 134.1f, 134.1f, 286.5f }, lows[] { -40.8f, -41.8f, -40.8f }, highs[] { -33.8f, -30.2f, -35.5f }, slopes[] { 0.9992f, 0.99f, 0.99f };
+            for (size_t i = 0; i < 3; ++i)
+            {
+                auto& s = shapes[i];
+                const auto move = 0.24f * (values[thresholds + i] - 100.0f) - 3.0103f;
+                s.low = lows[i] + move;
+                s.high = highs[i] + move;
+                s.raise = values[ups + i] > 0.5f ? 0.75f * values[up] * 0.01f * amount : 0.0f;
+                s.lower = values[downs + i] > 0.5f ? slopes[i] * juce::jmin (1.0f, values[down] * 0.01f) * amount : 0.0f;
+                s.gain = (1.0f + (decibels (boosts[i]) - 1.0f) * amount) * (values[gains + i] <= -59.9f ? 0.0f : decibels (values[gains + i]));
+                s.fall = decibels (-falls[i] / 48000.0f / span);         // the same for every sample, whatever the rate
+            }
+            wantedIn = decibels (values[inGain]) * (1.0f + (decibels (3.64f) - 1.0f) * amount);
+            wantedOut = decibels (values[outGain]);
+        }
+
+        void run (float* left, float* right, int count) override
+        {
+            if (std::exchange (starting, false))
+            {
+                in.value = wantedIn;
+                for (size_t b = 0; b < 3; ++b)
+                    levels[b].gain = shapes[b].gain * wantedOut;
+            }
+            in.aim (wantedIn, count);
+
+            std::array<std::array<std::array<float, sliceSize + ahead>, 2>, 3> bands;
+            std::array<float, sliceSize> push;
+            for (int i = 0; i < count; ++i)
+                push[(size_t) i] = in.next();
+            for (size_t side = 0; side < 2; ++side)
+            {
+                const auto* x = side == 0 ? left : right;
+                auto& s = state[side];
+                for (size_t b = 0; b < 3; ++b)
+                    std::copy_n (s.late[b].begin(), ahead, bands[b][side].begin());
+                for (size_t i = 0; i < (size_t) count; ++i)
+                {
+                    const auto v = x[i] * push[i];
+                    const auto rest = s.f[3].next (cuts[1], s.f[2].next (cuts[1], v));
+                    bands[0][side][i + ahead] = s.f[1].next (cuts[0], s.f[0].next (cuts[0], v));
+                    bands[1][side][i + ahead] = s.f[5].next (cuts[2], s.f[4].next (cuts[2], rest));
+                    bands[2][side][i + ahead] = s.f[7].next (cuts[3], s.f[6].next (cuts[3], rest));
+                }
+                for (size_t b = 0; b < 3; ++b)
+                    std::copy_n (bands[b][side].begin() + count, ahead, s.late[b].begin());
+            }
+
+            std::fill_n (left, count, 0.0f);
+            std::fill_n (right, count, 0.0f);
+            auto most = 0.0f;
+            for (size_t b = 0; b < 3; ++b)
+            {
+                const auto& s = shapes[b];
+                auto& now = levels[b];
+                Ramp gain { now.gain };
+                gain.aim (s.gain * wantedOut, count);
+                auto change = 0.0f;
+                for (size_t i = 0; i < (size_t) count; ++i)
+                {
+                    const auto l = bands[b][0][i + ahead], r = bands[b][1][i + ahead];
+                    now.power += average * (0.5f * (l * l + r * r) - now.power);
+                    const auto loud = std::sqrt (now.power);
+                    now.level = loud > now.level ? now.level + attack * (loud - now.level) : now.level * s.fall;
+
+                    const auto db = 8.6858896f * std::log (now.level + 1.0e-12f);
+                    change = juce::jlimit (-40.0f, 36.0f, s.raise * juce::jmax (0.0f, s.low - db) - s.lower * juce::jmax (0.0f, db - s.high));
+                    const auto g = gain.next() * std::exp (0.11512925f * change);
+                    left[i] += g * bands[b][0][i];
+                    right[i] += g * bands[b][1][i];
+                }
+                now.gain = gain.value;
+                most = juce::jmax (most, -change);
+            }
+            reduction.push (most);
+        }
+
+        struct Side { std::array<BiquadState, 8> f {}; std::array<std::array<float, ahead>, 3> late {}; };
+        struct Shape { float low = 0.0f, high = 0.0f, raise = 0.0f, lower = 0.0f, gain = 1.0f, fall = 1.0f; };
+        struct Level { float power = 0.0f, level = 0.0f, gain = 1.0f; };
+        std::array<Biquad, 4> cuts;
+        std::array<Side, 2> state {};
+        std::array<Shape, 3> shapes;
+        std::array<Level, 3> levels;
+        Ramp in { 1.0f };
+        float average = 0.0f, attack = 1.0f, wantedIn = 1.0f, wantedOut = 1.0f;
+        bool starting = true;
+    };
+
+    //==========================================================================
     class Gate final : public Effect
     {
     public:
@@ -354,6 +473,7 @@ std::shared_ptr<Effect> makeTone (EffectType type)
         case EffectType::filter:     return std::make_shared<Filter>();
         case EffectType::exciter:    return std::make_shared<Exciter>();
         case EffectType::multiband:  return std::make_shared<Multiband>();
+        case EffectType::ott:        return std::make_shared<Ott>();
         case EffectType::gate:       return std::make_shared<Gate>();
         case EffectType::transient:  return std::make_shared<Transient>();
         default:                     return nullptr;
