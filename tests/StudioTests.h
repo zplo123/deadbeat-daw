@@ -407,6 +407,20 @@ struct StudioTests final : juce::UnitTest
             expectEquals (findFlexAsioDevice (flex, false), juce::String ("Headphones (High Definition Audio Device)"));
             expect (findFlexAsioDevice ("[output]\nchannels = 2\n", false).isEmpty() && findFlexAsioDevice ({}, true).isEmpty());
 
+            // An interface's own driver is found by its name, but not one left behind by something that isn't plugged in
+            const juce::StringArray drivers { "ASIO4ALL v2", "BEHRINGER USB AUDIO", "FL Studio ASIO", "FlexASIO", "Focusrite USB ASIO", "Komplete Audio ASIO Driver", "M-Audio AIR 192 6 ASIO", "MOTU M Series", "Realtek ASIO",
+                                              "SSL USB Audio ASIO Driver", "Traktor Audio 2 MK2", "UMC ASIO Driver", "Voicemeeter Virtual ASIO", "Yamaha Steinberg USB ASIO" };
+            for (const auto& [mic, speakers, driver] : std::vector<std::array<const char*, 3>> {
+                     { "Analogue 1 + 2 (Focusrite USB Audio)", "Speakers (Focusrite USB Audio)", "Focusrite USB ASIO" }, { "Microphone (Scarlett 2i2 USB)", "Speakers (Realtek(R) Audio)", "Focusrite USB ASIO" },
+                     { "IN 1-2 (UMC204HD 192k)", "OUT 1-2 (UMC204HD 192k)", "UMC ASIO Driver" }, { "Line In (Komplete Audio 6)", "Speakers (Komplete Audio 6)", "Komplete Audio ASIO Driver" }, { "Line (M-Audio AIR 192 6)", "", "M-Audio AIR 192 6 ASIO" },
+                     { "Line (Steinberg UR22mkII)", "", "Yamaha Steinberg USB ASIO" }, { "SSL 2 USB Audio Device", "", "SSL USB Audio ASIO Driver" }, { "In 1-2 (MOTU M Series)", "", "MOTU M Series" }, { "Microphone (BEHRINGER USB AUDIO)", "", "BEHRINGER USB AUDIO" },
+                     { "Microphone (Blue Snowball)", "Headphones (High Definition Audio Device)", "" }, { "Microphone (USB Audio Device)", "Speakers (USB Audio Device)", "" }, { "Microphone Array (Realtek(R) Audio)", "Speakers (Realtek(R) Audio)", "" },
+                     { "CABLE Output (VB-Audio Virtual Cable)", "CABLE Input (VB-Audio Virtual Cable)", "" }, { "", "", "" } })
+                expectEquals (findInterfaceDriver (drivers, { mic, speakers }), juce::String (driver), mic);
+            expect (findInterfaceDriver ({}, { "Focusrite USB Audio" }).isEmpty());
+            for (const auto& [sizes, quick] : std::vector<std::pair<juce::Array<int>, int>> { { { 32, 64, 128, 256, 512, 1024 }, 128 }, { { 1024, 512, 256, 192, 64 }, 192 }, { { 16, 32, 48, 64, 96 }, 96 }, { { 512 }, 512 }, { {}, 0 } })
+                expectEquals (findQuickBuffer (sizes), quick);
+
             // When the mic stalls it goes quiet, then picks up again
             ClockBridge bridge;
             bridge.prepare (1, 48000.0, 48000.0);

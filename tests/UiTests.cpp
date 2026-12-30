@@ -2621,6 +2621,49 @@ struct UiTests final : juce::UnitTest
             expect (! button ("Measure latency")->isEnabled());
         }
 
+        if (group ("Hearing yourself late offers a faster way, right where you record"))
+        {
+            AudioEditor view;
+            view.setLookAndFeel (&juce::LookAndFeel::getDefaultLookAndFeel());
+            view.setSize (640, 260);
+            auto faster = 0;
+            view.onFaster = [&] { ++faster; };
+            view.showMic (true);
+            const auto button = [&] { return dynamic_cast<juce::Button*> (Window::find (view, [&] (juce::Component& c) { return c.getTitle() == "Make the mic faster"; })); };
+            AudioEditor::State s;
+            s.mics = { "Microphone (Focusrite USB Audio)" };
+            s.mic = s.mics[0];
+            s.hasInput = s.hear = s.canGoFaster = true;
+            s.delayMs = 64.0;
+            view.setState (s);
+            expect (button() != nullptr);
+            if (auto* b = button())
+            {
+                b->onClick();
+                expect (faster == 1 && b->getHeight() >= 26);
+                for (auto* other : view.getChildren())
+                    expect (other == b || ! other->isVisible() || ! other->getBounds().intersects (b->getBounds()), "over " + other->getTitle());
+            }
+            if (pictures != juce::File())
+            {
+                const auto file = pictures.getChildFile ("record-slow.png");
+                file.deleteFile();
+                juce::FileOutputStream out (file);
+                juce::PNGImageFormat().writeImageToStream (view.createComponentSnapshot (view.getLocalBounds()), out);
+            }
+            view.setDelay (12.0);
+            expect (button() == nullptr, "quick enough");
+            view.setDelay (64.0);
+            expect (button() != nullptr);
+            s.recording = true;
+            view.setState (s);
+            expect (button() == nullptr, "not during a take");
+            s.recording = s.canGoFaster = false;
+            view.setState (s);
+            expect (button() == nullptr, "nothing faster to use");
+            view.setLookAndFeel (nullptr);
+        }
+
         if (group ("Play always starts from where the playhead was put"))
         {
             Window w { Project() };

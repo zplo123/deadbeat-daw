@@ -12,7 +12,7 @@ const HelpAnswer& HelpAnswer::get (Topic topic)
         { T::sidechain,    { "Turn up Sidechain to kick on its mixer track", Act::showMixer, "sidechain" } },
         { T::record,       { "Press Record, or R. An audio track records your mic, and a synth records your keys", Act::none, "Record" } },
         { T::monitor,      { "Open an audio track and turn on Hear myself. Wear headphones", Act::none, "Hear myself" } },
-        { T::latency,      { "Click the Audio box, then Measure it. A smaller buffer means less delay", Act::showAudio, "Measure it" } },
+        { T::latency,      { "Click the Audio box, then Make it faster. A smaller buffer means less delay too", Act::showAudio, "Measure it" } },
         { T::addTrack,     { "Press + Add. To remove one, use the ... beside its name", Act::none, "+ Add" } },
         { T::addEffect,    { "Pick a track in the mixer, then + Add effect", Act::showMixer, "Add mixer effect" } },
         { T::order,        { "Drag an effect up or down in the mixer. The top one comes first", Act::showMixer, "" } },

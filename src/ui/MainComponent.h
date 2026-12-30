@@ -129,6 +129,11 @@ private:
     void measureLatency();
     void forgetLatency();
     void goFaster();
+    bool canGoFaster();
+    std::pair<juce::String, juce::String> getWindowsDevices();
+    juce::String findInterface();
+    bool isBufferLarge();
+    void useQuickBuffer();
     void watchLatencyTest();
     void newProject();
     void openProject();
@@ -230,6 +235,7 @@ private:
     juce::Component::SafePointer<juce::DialogWindow> audioWindow;
 
     std::optional<int> measuredLatency;           // for the device as it's set now
+    juce::String interfaceDriver;                 // the ASIO driver for the interface Windows is using, if there is one
     int latencyMeasuredAt = 0;                    // which opening of the device that was on
     std::shared_ptr<LatencyTest> latencyTest;
     juce::String latencyTestKey;                  // the device it started on

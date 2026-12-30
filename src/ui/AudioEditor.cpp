@@ -49,6 +49,8 @@ AudioEditor::AudioEditor()
     };
 
     setTitle ("Audio editor");
+    setUpButton (*this, fasterButton, "Switches to a quicker way of using your mic", [this] { onFaster(); });
+    fasterButton.setTitle ("Make the mic faster");
     setUpButton (*this, deviceButton, "Choose your ASIO driver, inputs and buffer size", [this] { onAudioSettings(); });
     setUpButton (*this, recordButton, "Records your mic onto this track (R)", [this] { onRecord(); });
     setUpButton (*this, bringInButton, "Put a WAV, MP3 or other sound file on this track", [this] { onBringIn(); });
@@ -187,7 +189,11 @@ void AudioEditor::showParts()
         c->setVisible (mic);
     for (auto* c : std::initializer_list<juce::Component*> { &showButton, &findButton, &use, &out, &lock, &clean, &amount, &stretch, &halfButton, &doubleButton, &plainButton, &revertButton, &knobs, &switches })
         c->setVisible (! mic && hasSound);
+    showFaster();
 }
+
+// Only while you're hearing yourself late enough to notice
+void AudioEditor::showFaster()    { fasterButton.setVisible (mic && state.hear && state.canGoFaster && ! state.recording && state.delayMs > 20.0); }
 
 void AudioEditor::setState (const State& s)
 {
@@ -203,6 +209,7 @@ void AudioEditor::setState (const State& s)
     sides.setSelectedId (s.side + 1, juce::dontSendNotification);
     hear.setToggleState (s.hear, juce::dontSendNotification);
     countIn.setToggleState (s.countIn, juce::dontSendNotification);
+    showFaster();
     recordButton.setButtonText (s.recording ? juce::String ("Stop recording") : "Record at bar " + juce::String (s.bar));
     repaint();
 }
@@ -250,6 +257,7 @@ void AudioEditor::setDelay (double ms)
 {
     if (std::abs (std::exchange (state.delayMs, ms) - ms) > 0.04)
         repaint (hearText);
+    showFaster();
 }
 
 void AudioEditor::setLevel (float peak)
@@ -282,6 +290,7 @@ void AudioEditor::resized()
     meterText = left.removeFromTop (22);
     row = left.removeFromTop (34);
     hear.setBounds (row.removeFromLeft (130));
+    fasterButton.setBounds (row.removeFromRight (getButtonWidth (fasterButton.getButtonText())).withSizeKeepingCentre (getButtonWidth (fasterButton.getButtonText()), 28));
     hearText = row;
     left.removeFromTop (4);
     row = left.removeFromTop (36);

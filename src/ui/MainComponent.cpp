@@ -9,7 +9,7 @@ namespace
 {
     using Kind = Pattern::Kind;
     const juce::String typedLetters { "AWSEDFTGYHUJKOL" };       // laid out like a piano, as in most music programs
-    constexpr auto deviceKey = "audioDevice", openingKey = "openingAudioDevice", libraryKey = "sampleFolder", patchesKey = "patchFolder", chainsKey = "mixerPresetFolder", tablesKey = "wavetableFolder", windowKey = "place", edgesKey = "clipEdges", lookKey = "look", gothicKey = "gothicFont";
+    constexpr auto deviceKey = "audioDevice", openingKey = "openingAudioDevice", libraryKey = "sampleFolder", patchesKey = "patchFolder", chainsKey = "mixerPresetFolder", tablesKey = "wavetableFolder", windowKey = "place", edgesKey = "clipEdges", lookKey = "look", gothicKey = "gothicFont", driversKey = "asioDriversUsed";
 
     // By window: its name, and how small it can be
     struct About { const char* name; juce::Point<int> least; };
@@ -355,8 +355,24 @@ void MainComponent::startAudio()
 
     settings.setValue (openingKey, true);
     settings.saveIfNeeded();
-    const auto error = devices.initialise (2, 2, saved.get(), true);
+    juce::String error;
+    const auto isOpen = [this] { auto* device = devices.getCurrentAudioDevice(); return device != nullptr && device->isOpen(); };
+    if (saved == nullptr && ! lastOpenFailed)
+    {
+        // The usual Windows audio is slow enough to put a singer off, so it's only for when the fast kind won't open
+        devices.getAvailableDeviceTypes();
+        devices.setCurrentAudioDeviceType (FastAudioType::name, false);
+        juce::AudioDeviceManager::AudioDeviceSetup quick;
+        quick.bufferSize = FastAudioType::steadyBuffer;
+        error = devices.initialise (2, 2, nullptr, true, {}, &quick);
+        if (error.isNotEmpty() || ! isOpen())
+            devices.setCurrentAudioDeviceType ("Windows Audio", false);
+    }
+    if (! isOpen())
+        error = devices.initialise (2, 2, saved.get(), true);
     settings.setValue (openingKey, false);
+    if (isOpen() && devices.getCurrentAudioDeviceType() == "ASIO" && ! settings.containsKey (driversKey))
+        settings.setValue (driversKey, devices.getCurrentAudioDevice()->getName());          // picked before, so its buffer is already up to you
     settings.saveIfNeeded();
 
     devices.addAudioCallback (&engine);
@@ -1223,6 +1239,16 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
     if (const auto state = devices.createStateXml())
         settings.setValue (deviceKey, state.get());
 
+    // The first time a driver is picked it gets a small buffer. After that its buffer is up to you.
+    if (auto* device = devices.getCurrentAudioDevice(); audioWindow != nullptr && take == nullptr && device != nullptr && device->isOpen() && devices.getCurrentAudioDeviceType() == "ASIO")
+        if (auto used = juce::StringArray::fromLines (settings.getValue (driversKey)); ! used.contains (device->getName()))
+        {
+            used.add (device->getName());
+            settings.setValue (driversKey, used.joinIntoString ("\n"));
+            if (isBufferLarge())
+                useQuickBuffer();
+        }
+
     updateDevice();
     if (isEditing (Kind::audio, sound))
         audio.setState (getRecordState());
@@ -1237,6 +1263,7 @@ void MainComponent::updateDevice()
 {
     if (take != nullptr && (devices.getCurrentAudioDevice() == nullptr || ! devices.getCurrentAudioDevice()->isOpen()))
         endTake();
+    interfaceDriver = findInterface();
     const auto key = getLatencyKey (devices);
     measuredLatency.reset();
     if (key.isNotEmpty() && settings.containsKey (key))

@@ -194,7 +194,7 @@ namespace
         std::optional<juce::BigInteger> getDefaultOutputChannels() const override    { juce::BigInteger b; b.setRange (0, outNames.size(), true); return b; }
         juce::Array<double> getAvailableSampleRates() override             { return rate > 0.0 ? juce::Array<double> { rate } : juce::Array<double>(); }
         juce::Array<int> getAvailableBufferSizes() override                { return sizes; }
-        int getDefaultBufferSize() override                                { return pickSize (128); }
+        int getDefaultBufferSize() override                                { return pickSize (FastAudioType::steadyBuffer); }
         int getCurrentBufferSizeSamples() override                         { return period; }
         double getCurrentSampleRate() override                             { return rate; }
         int getCurrentBitDepth() override                                  { return 32; }
@@ -672,6 +672,59 @@ juce::String findFlexAsioDevice (const juce::String& settings, bool input)
         }
     }
     return {};
+}
+
+int findQuickBuffer (const juce::Array<int>& sizes)
+{
+    auto best = 0;
+    for (const auto size : sizes)
+        if (best == 0 || (best < FastAudioType::quickBuffer ? size > best : size >= FastAudioType::quickBuffer && size < best))
+            best = size;
+    return best;
+}
+
+// The words of a device's name that say whose it is, so "Microphone (Focusrite USB Audio)" is only "focusrite"
+static juce::StringArray getMakerWords (const juce::String& name)
+{
+    static const juce::StringArray common { "asio", "audio", "usb", "driver", "device", "devices", "microphone", "mic", "headphones", "headphone", "headset", "earphone", "speakers", "speaker", "line", "input", "output", "analogue", "analog",
+                                            "digital", "stereo", "mono", "main", "monitor", "interface", "high", "definition", "virtual", "default", "channel", "channels", "series", "studio", "sound", "card", "playback", "recording", "spdif", "and", "the", "for", "pro", "out" };
+    juce::StringArray words;
+    for (auto word : juce::StringArray::fromTokens (name.toLowerCase().removeCharacters ("-"), " ()[]+/_.,:&", ""))
+    {
+        if (word == "scarlett" || word == "clarett")
+            word = "focusrite";
+        if (word.length() > 2 && ! word.containsOnly ("0123456789") && ! common.contains (word))
+            words.addIfNotAlreadyThere (word);
+    }
+    return words;
+}
+
+juce::String findInterfaceDriver (const juce::StringArray& asioDrivers, const juce::StringArray& windowsDevices)
+{
+    juce::StringArray inUse;
+    for (const auto& device : windowsDevices)
+        inUse.addArray (getMakerWords (device));
+
+    juce::String best;
+    auto most = 0;
+    for (const auto& driver : asioDrivers)
+    {
+        // These go through Windows audio themselves, or don't work well
+        const auto name = driver.toLowerCase();
+        if (name.contains ("flexasio") || name.contains ("asio4all") || name.contains ("fl studio") || name.contains ("voicemeeter") || name.contains ("generic") || name.contains ("built-in") || name.contains ("realtek"))
+            continue;
+
+        auto shared = 0;
+        for (const auto& word : getMakerWords (driver))
+            for (const auto& other : inUse)
+                shared += word == other ? 2 : word.startsWith (other) || other.startsWith (word) ? 1 : 0;       // as in UMC and UMC204HD
+        if (shared > most)
+        {
+            most = shared;
+            best = driver;
+        }
+    }
+    return best;
 }
 
 void DeviceManager::createAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& list)

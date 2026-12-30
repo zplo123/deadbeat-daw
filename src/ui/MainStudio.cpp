@@ -98,6 +98,7 @@ void MainComponent::startStudio (bool openAudio)
     audio.onHear = [this] (bool on) { engine.hearInput = on; audio.setState (getRecordState()); };
     audio.onCountIn = [this] (bool on) { settings.setValue (countInKey, on); };
     audio.onAudioSettings = [this] { showAudioSettings(); };
+    audio.onFaster = [this] { goFaster(); };
     audio.onBringIn = [this] { bringInSounds(); };
     audio.onShowFile = [this] { if (const auto* p = getPattern()) juce::File (p->audio.path).revealToUser(); };
     audio.onFindFile = [this] { if (const auto* p = getPattern()) findSoundFile (p->id); };
@@ -201,10 +202,69 @@ LatencyView::State MainComponent::getLatencyState()
     const auto type = devices.getCurrentAudioDeviceType();
     auto* device = devices.getCurrentAudioDevice();
     return { latencyResult, getLatency(), latencyTest != nullptr ? latencyTest->getProgress() : 0.0, take == nullptr && ! takingKeys,
-             type.startsWith ("Windows Audio") || type == "DirectSound" || isFlexAsio (devices), device != nullptr ? device->getXRunCount() : 0 };
+             canGoFaster(), device != nullptr ? device->getXRunCount() : 0 };
 }
 
-// The quickest Windows can go while other programs can still use the mic
+// The Windows devices in use, even if it's FlexASIO that's using them. Empty for a true ASIO driver.
+std::pair<juce::String, juce::String> MainComponent::getWindowsDevices()
+{
+    const auto setup = devices.getAudioDeviceSetup();
+    if (isFlexAsio (devices))
+    {
+        const auto file = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("FlexASIO.toml").loadFileAsString();
+        auto speakers = findFlexAsioDevice (file, false), mic = findFlexAsioDevice (file, true);
+        for (auto* type : devices.getAvailableDeviceTypes())
+            if (FastAudioType::isFast (type->getTypeName()))
+            {
+                if (speakers.isEmpty())
+                    speakers = type->getDeviceNames (false)[type->getDefaultDeviceIndex (false)];
+                if (mic.isEmpty())
+                    mic = type->getDeviceNames (true)[type->getDefaultDeviceIndex (true)];
+            }
+        return { speakers, mic };
+    }
+    if (devices.getCurrentAudioDeviceType() == "ASIO")
+        return {};
+    return { setup.outputDeviceName, setup.inputDeviceName };
+}
+
+juce::String MainComponent::findInterface()
+{
+    const auto [speakers, mic] = getWindowsDevices();
+    if (speakers.isNotEmpty() || mic.isNotEmpty())
+        for (auto* type : devices.getAvailableDeviceTypes())
+            if (type->getTypeName() == "ASIO")
+                return findInterfaceDriver (type->getDeviceNames(), { mic, speakers });
+    return {};
+}
+
+bool MainComponent::canGoFaster()
+{
+    const auto type = devices.getCurrentAudioDeviceType();
+    return type.startsWith ("Windows Audio") || type == "DirectSound" || isFlexAsio (devices) || interfaceDriver.isNotEmpty() || isBufferLarge();
+}
+
+// Only for true ASIO drivers and the fast kind. The others have quicker kinds to switch to.
+bool MainComponent::isBufferLarge()
+{
+    auto* device = devices.getCurrentAudioDevice();
+    if (device == nullptr || ! device->isOpen() || isFlexAsio (devices)
+        || (devices.getCurrentAudioDeviceType() != "ASIO" && ! FastAudioType::isFast (devices.getCurrentAudioDeviceType())))
+        return false;
+    const auto quick = findQuickBuffer (device->getAvailableBufferSizes());
+    return quick > 0 && quick < device->getCurrentBufferSizeSamples();
+}
+
+void MainComponent::useQuickBuffer()
+{
+    const auto old = devices.getAudioDeviceSetup();
+    auto setup = old;
+    setup.bufferSize = findQuickBuffer (devices.getCurrentAudioDevice()->getAvailableBufferSizes());
+    if (devices.setAudioDeviceSetup (setup, true).isNotEmpty() || devices.getCurrentAudioDevice() == nullptr || ! devices.getCurrentAudioDevice()->isOpen())
+        devices.setAudioDeviceSetup (old, true);
+}
+
+// The interface's own driver if it has one. If not, the quickest Windows can go while other programs can still use the mic.
 void MainComponent::goFaster()
 {
     if (take != nullptr || takingKeys || latencyTest != nullptr)
@@ -212,14 +272,48 @@ void MainComponent::goFaster()
 
     const auto oldType = devices.getCurrentAudioDeviceType();
     const auto old = devices.getAudioDeviceSetup();
-    auto speakers = old.outputDeviceName, mic = old.inputDeviceName;
-    if (isFlexAsio (devices))
-    {
-        const auto file = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("FlexASIO.toml").loadFileAsString();
-        speakers = findFlexAsioDevice (file, false);
-        mic = findFlexAsioDevice (file, true);
-    }
+    const auto [speakers, mic] = getWindowsDevices();
+    const auto driver = findInterface();
     engine.transport.pause();
+    const auto finish = [this]
+    {
+        updateDevice();
+        if (isEditing (Pattern::Kind::audio, sound))
+            audio.setState (getRecordState());
+    };
+    const auto isOpen = [this] { auto* device = devices.getCurrentAudioDevice(); return device != nullptr && device->isOpen(); };
+    if (driver.isEmpty() && isBufferLarge())
+    {
+        useQuickBuffer();
+        if (auto* device = devices.getCurrentAudioDevice(); isBufferLarge() && device->hasControlPanel() && device->showControlPanel())
+        {
+            devices.closeAudioDevice();                         // some only change it in their own window
+            devices.restartLastAudioDevice();
+        }
+        return finish();
+    }
+    if (driver.isNotEmpty())
+    {
+        devices.setCurrentAudioDeviceType ("ASIO", true);
+        auto setup = devices.getAudioDeviceSetup();
+        setup.outputDeviceName = setup.inputDeviceName = driver;
+        setup.bufferSize = FastAudioType::quickBuffer;
+        setup.sampleRate = 0.0;
+        setup.useDefaultInputChannels = setup.useDefaultOutputChannels = true;
+        if (devices.setAudioDeviceSetup (setup, true).isEmpty() && isOpen())
+        {
+            if (isBufferLarge())
+                useQuickBuffer();
+            return finish();
+        }
+        if (FastAudioType::isFast (oldType))                    // already as fast as Windows goes
+        {
+            devices.setCurrentAudioDeviceType (oldType, true);
+            devices.setAudioDeviceSetup (old, true);
+            warn ("Make it faster", driver + " wouldn't open. Your audio is back the way it was.");
+            return finish();
+        }
+    }
     devices.setCurrentAudioDeviceType (FastAudioType::name, true);
 
     auto setup = devices.getAudioDeviceSetup();
@@ -237,17 +331,17 @@ void MainComponent::goFaster()
     setup.sampleRate = 0.0;
     setup.useDefaultInputChannels = setup.useDefaultOutputChannels = true;
     auto error = devices.setAudioDeviceSetup (setup, true);
-    if (auto* device = devices.getCurrentAudioDevice(); error.isEmpty() && (device == nullptr || ! device->isOpen()))
+    if (error.isEmpty() && ! isOpen())
         error = "The audio device wouldn't open.";
+    if (error.isEmpty() && isBufferLarge())
+        useQuickBuffer();
     if (error.isNotEmpty())
     {
         devices.setCurrentAudioDeviceType (oldType, true);
         devices.setAudioDeviceSetup (old, true);
         warn ("Make it faster", error + "\n\nYour audio is back the way it was.");
     }
-    updateDevice();
-    if (isEditing (Pattern::Kind::audio, sound))
-        audio.setState (getRecordState());
+    finish();
 }
 
 void MainComponent::measureLatency()
@@ -330,6 +424,7 @@ AudioEditor::State MainComponent::getRecordState()
     }
     const auto latency = getLatency();
     s.delayMs = latency.toMs (latency.getRoundTrip());
+    s.canGoFaster = canGoFaster();
     auto* type = devices.getCurrentDeviceTypeObject();
     if (type != nullptr && type->hasSeparateInputsAndOutputs())
         s.mics = type->getDeviceNames (true);

@@ -38,7 +38,7 @@ class FastAudioType final : public juce::AudioIODeviceType, private juce::AudioI
 {
 public:
     static constexpr const char* name = "Fast Windows Audio";
-    static constexpr int quickBuffer = 128;
+    static constexpr int quickBuffer = 128, steadyBuffer = 256;    // the second leaves big songs room on slower computers
     static bool isFast (const juce::String& type)    { return type == name; }
 
     FastAudioType();
@@ -61,6 +61,13 @@ private:
 
 // The Windows device that FlexASIO's settings file picks, or empty if it leaves it to Windows
 juce::String findFlexAsioDevice (const juce::String& settings, bool input);
+
+// The smallest of a driver's buffer sizes that's still safe, or 0 if it doesn't give any. Left alone, many pick 512 or more.
+int findQuickBuffer (const juce::Array<int>& sizes);
+
+// The ASIO driver made for the audio interface that Windows is using, or empty if there isn't one. Drivers stay installed
+// long after their interface is gone, so it has to share a name with one of the devices in use.
+juce::String findInterfaceDriver (const juce::StringArray& asioDrivers, const juce::StringArray& windowsDevices);
 
 // JUCE's usual kinds of device, and the fast one
 class DeviceManager final : public juce::AudioDeviceManager
