@@ -19,7 +19,7 @@ It's a work in progress, and it's built with AI. Found a bug or have an idea? [O
 - **Ask Deadbeat**, a tiny assistant that works offline
 - **Stream mirror** for sending your sound to OBS or Discord
 
-No drum samples are included. Click a drum and choose the folder your samples are in.
+It comes with 85 kicks, snares, claps, hats and percs made by Zplo, in the `Deadbeat Drums` folder. To use your own, click a drum and choose the folder your samples are in.
 
 ## Build it
 
@@ -35,6 +35,7 @@ The first build downloads JUCE 8.0.15, unless there's already a copy in `%USERPR
 | `src/ui` | every window and control |
 | `src/assistant` | Ask Deadbeat |
 | `tests` | tests for the sound and the windows |
+| `Deadbeat Drums` | the drum samples that come with it |
 
 ## License
 
@@ -43,6 +44,7 @@ Copyright (C) 2026 Zplo
 Deadbeat is free software under the [GNU Affero General Public License, version 3](LICENSE). You can use, change and share it, as long as you share your source code under the same license. It comes with no warranty.
 
 - [JUCE](https://juce.com), used under AGPLv3, includes the Steinberg ASIO SDK, used under GPLv3.
+- The drums in `Deadbeat Drums` were made by Zplo. You can use them in your own music.
 - The fonts have their own licenses, in [assets/fonts/LICENSES.txt](assets/fonts/LICENSES.txt).
 
 ASIO is a registered trademark of Steinberg Media Technologies GmbH. Deadbeat isn't connected to or endorsed by the makers of any other music software.

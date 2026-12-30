@@ -167,7 +167,9 @@ LibraryPtr SampleLibrary::scan (const juce::File& folder, const std::atomic<bool
     {
         constexpr std::array<const char*, 5> singles { "kick", "snare", "clap", "hat", "perc" };
         const juce::String kind = ! isDrum (sound.type) ? "" : isOpenHat (sound) ? "open hat" : singles[(size_t) sound.type];
-        sound.title = kind.isEmpty() ? sound.name : library->genres[(size_t) sound.genre].name + " " + kind + " " + juce::String (++counts[{ sound.genre, kind }]);
+        const auto& genre = library->genres[(size_t) sound.genre];
+        sound.title = kind.isEmpty() ? sound.name : (genre.isKit() ? kind.substring (0, 1).toUpperCase() + kind.substring (1) : genre.name + " " + kind)
+                                                        + " " + juce::String (++counts[{ sound.genre, kind }]);
         sound.searchText << " " << sound.title.toLowerCase();
     }
 
@@ -232,17 +234,33 @@ const SampleLibrary::Sound* SampleLibrary::pickFor (int pad, int genre, juce::Ra
     return choices.empty() ? nullptr : choices[(size_t) random.nextInt ((int) choices.size())];
 }
 
+juce::File SampleLibrary::findBundledFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile (bundledName);
+}
+
+juce::String SampleLibrary::findMoved (const juce::String& path, const juce::File& bundled)
+{
+    const auto marker = "\\" + juce::String (bundledName) + "\\";
+    if (! path.contains (marker) || juce::File::createFileWithoutCheckingPath (path).existsAsFile())
+        return path;
+
+    const auto here = bundled.getChildFile (path.fromLastOccurrenceOf (marker, false, false));
+    return here.existsAsFile() ? here.getFullPathName() : path;
+}
+
 juce::File SampleLibrary::findDefaultFolder()
 {
     // getLinkedTarget() would return the .lnk file itself; this returns where it points
     const auto path = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("Samples.lnk").getNativeLinkedTarget();
 
-    if (! juce::File::isAbsolutePath (path))
-        return {};
+    const auto target = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
+    const auto sorted = target.getChildFile ("NEWPACK"), bundled = findBundledFolder();
 
-    const juce::File target (path);
-    const auto sorted = target.getChildFile ("NEWPACK");
-    return sorted.isDirectory() ? sorted : target.isDirectory() ? target : juce::File();
+    if (target != juce::File() && sorted.isDirectory())
+        return sorted;
+
+    return bundled.isDirectory() ? bundled : target.isDirectory() ? target : juce::File();
 }
 
 } // namespace deadbeat

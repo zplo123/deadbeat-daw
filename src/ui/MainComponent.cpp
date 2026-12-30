@@ -315,8 +315,9 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
     loadPads();
     wantsStarterKit = true;
 
-    const auto savedFolder = settings.getValue (libraryKey);
-    scanLibrary (savedFolder.isNotEmpty() ? juce::File (savedFolder) : SampleLibrary::findDefaultFolder());
+    // A folder that's gone, such as the last version's, makes way for the drums that came with this one
+    const juce::File savedFolder (settings.getValue (libraryKey)), bundled = SampleLibrary::findBundledFolder();
+    scanLibrary (savedFolder == juce::File() ? SampleLibrary::findDefaultFolder() : savedFolder.isDirectory() || ! bundled.isDirectory() ? savedFolder : bundled);
     setWantsKeyboardFocus (true);
     setSize (1440, 900);
     open (Pop::playlist);
@@ -1550,7 +1551,7 @@ void MainComponent::showKitMenu()
     else
         for (size_t i = 0; i < library->genres.size(); ++i)
             if (library->genres[i].hasDrums)
-                menu.addItem (library->genres[i].name + " kit", [this, i, machine = channel->slot] { fillKit (machine, (int) i); });
+                menu.addItem (library->genres[i].name + (library->genres[i].isKit() ? "" : " kit"), [this, i, machine = channel->slot] { fillKit (machine, (int) i); });
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (drums.kitButton));
 }

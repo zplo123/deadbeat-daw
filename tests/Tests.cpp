@@ -327,6 +327,46 @@ struct DrumTests final : juce::UnitTest
             expectEquals (pick (5), juce::String());
             root.deleteRecursively();
         }
+
+        beginTest ("The drums that come with it make a kit, and all of them open");
+        {
+            const auto library = SampleLibrary::scan (juce::File (DEADBEAT_ASSETS).getSiblingFile (SampleLibrary::bundledName), std::atomic<bool> { false });
+            expectEquals ((int) library->genres.size(), 1);
+            expect (library->genres[0].hasDrums);
+            expectEquals (library->genres[0].name, juce::String ("Zplo drumkit"));
+            for (const auto type : { SampleLibrary::kicks, SampleLibrary::snares, SampleLibrary::claps, SampleLibrary::hats, SampleLibrary::percussion })
+                expect (! library->find (0, type, {}).empty(), SampleLibrary::typeNames[(size_t) type]);
+            for (const auto& sound : library->sounds)
+            {
+                juce::String error;
+                const auto sample = loadSample (sound.path, error);
+                expect (SampleLibrary::isDrum (sound.type) && sample != nullptr && sample->audio.getMagnitude (0, sample->audio.getNumSamples()) > 0.01f, sound.name + " " + error);
+            }
+            juce::Random random (1);
+            for (int pad = 0; pad < numPads; ++pad)
+                expect (library->pickFor (pad, 0, random) != nullptr);
+            expect (library->pickFor (4, 0, random)->title.startsWith ("Open hat "));
+            for (const auto* title : { "Kick 1", "Kick 16", "Snare 14", "Clap 33", "Hat 11", "Open hat 4", "Perc 7" })
+            {
+                const auto found = library->find (-1, -1, title);
+                expect (! found.empty() && library->sounds[(size_t) found[0]].title == title, title);
+            }
+        }
+
+        beginTest ("Drums beside the app are found again when it moves");
+        {
+            const auto root = juce::File::createTempFile ("moved");
+            const auto now = root.getChildFile ("new/" + juce::String (SampleLibrary::bundledName));
+            const auto drum = now.getChildFile ("HOUSE/KICKS/Kick 01.wav");
+            drum.create();
+            const auto old = root.getFullPathName() + "\\old\\" + SampleLibrary::bundledName + "\\HOUSE\\KICKS\\";
+            expectEquals (SampleLibrary::findMoved (old + "Kick 01.wav", now), drum.getFullPathName());
+            expectEquals (SampleLibrary::findMoved (old + "Kick 99.wav", now), old + "Kick 99.wav");
+            expectEquals (SampleLibrary::findMoved ("C:\\kits\\HOUSE\\KICKS\\Kick 01.wav", now), juce::String ("C:\\kits\\HOUSE\\KICKS\\Kick 01.wav"));
+            expectEquals (SampleLibrary::findMoved (drum.getFullPathName(), root), drum.getFullPathName());
+            expectEquals (SampleLibrary::findMoved ({}, now), juce::String());
+            root.deleteRecursively();
+        }
     }
 };
 
@@ -674,6 +714,17 @@ static int tryModes (const juce::String& in, const juce::String& out, bool fastO
     return 0;
 }
 
+// --names "folder" "out.txt": writes what Deadbeat calls every drum in a folder, and which file it is.
+static int listNames (const juce::File& folder, const juce::File& out)
+{
+    const auto library = SampleLibrary::scan (folder, std::atomic<bool> { false });
+    juce::StringArray lines;
+    for (const auto i : library->find (-1, -1, {}))
+        lines.add (library->sounds[(size_t) i].title + "\t" + library->sounds[(size_t) i].path);
+    std::cout << lines.size() << " drums" << std::endl;
+    return out.replaceWithText (lines.joinIntoString ("\n"), false, false, "\n") ? 0 : 1;
+}
+
 // --library "folder": sorts a real sample folder, then tries to decode the start of every sound in it.
 static int checkLibrary (const juce::File& folder)
 {
@@ -986,6 +1037,9 @@ int main (int argc, char** argv)
 
     if (argc > 3 && juce::String (argv[1]) == "--modes")
         return tryModes (argv[2], argv[3], argc > 4);
+
+    if (argc > 3 && juce::String (argv[1]) == "--names")
+        return listNames (juce::File (juce::String (argv[2])), juce::File (juce::String (argv[3])));
 
     if (argc > 2 && juce::String (argv[1]) == "--library")
         return checkLibrary (juce::File (argv[2]));

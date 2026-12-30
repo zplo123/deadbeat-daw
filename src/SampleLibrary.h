@@ -14,7 +14,7 @@ struct SampleLibrary
     struct Sound
     {
         juce::String path, name, pack;
-        juce::String title;           // what Deadbeat calls it, such as "House kick 10". The file keeps its own name.
+        juce::String title;           // what Deadbeat calls it, such as "House kick 10", or "Kick 10" in a kit. The file keeps its own name.
         juce::String searchText;      // lower case: genre, pack and name
         int genre = 0;
         Type type = other;
@@ -26,6 +26,8 @@ struct SampleLibrary
         juce::String name;
         bool hasDrums = false;        // a real genre, rather than a folder like FX or Vocals
         std::array<int, numTypes> counts {};
+
+        bool isKit() const    { return name.endsWithIgnoreCase ("kit"); }     // one kit, such as the drums that come with it, rather than a genre
     };
 
     juce::File folder;
@@ -48,7 +50,15 @@ struct SampleLibrary
 
     static Type typeForPad (int pad);
 
-    // The Samples shortcut on the desktop, if there is one.
+    // Drums kept in a folder beside the app, if there is one. Its name also marks their paths in projects.
+    static constexpr auto bundledName = "Deadbeat Drums";
+    static juce::File findBundledFolder();
+
+    // A project remembers where the app was when it used a bundled drum. If that's gone, this finds the same drum in the
+    // given folder. Any other path comes back as it was.
+    static juce::String findMoved (const juce::String& path, const juce::File& bundled);
+
+    // Sorted samples behind a Samples shortcut on the desktop, or else the bundled drums.
     static juce::File findDefaultFolder();
 };
 

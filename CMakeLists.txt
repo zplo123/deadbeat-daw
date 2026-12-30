@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Deadbeat VERSION 0.2.0 LANGUAGES C CXX)
+project(Deadbeat VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -135,6 +135,11 @@ target_link_libraries(Deadbeat PRIVATE
     DeadbeatFonts
     juce::juce_audio_utils
     juce::juce_gui_extra)
+
+# The app looks for its drums in a folder beside it
+add_custom_command(TARGET Deadbeat POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Deadbeat Drums" "$<TARGET_FILE_DIR:Deadbeat>/Deadbeat Drums"
+    VERBATIM)
 
 juce_add_console_app(DeadbeatTests PRODUCT_NAME "DeadbeatTests")
 target_sources(DeadbeatTests PRIVATE ${DEADBEAT_ENGINE} tests/Tests.cpp)

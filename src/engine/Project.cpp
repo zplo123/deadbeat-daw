@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "SampleLibrary.h"
 #include <map>
 #include <set>
 
@@ -1004,6 +1005,7 @@ juce::Result Project::fromJson (const juce::String& text, Project& project)
 
     // Before format 7 there was one drum machine
     const auto format = (int) root["format"];
+    const auto bundledDrums = SampleLibrary::findBundledFolder();
     for (int n = 0; n < maxDrums * numPads; ++n)
     {
         const auto machine = n / numPads, i = n % numPads;
@@ -1011,7 +1013,7 @@ juce::Result Project::fromJson (const juce::String& text, Project& project)
         if (! item.isObject())
             continue;
         auto& pad = loaded.kits[(size_t) machine][(size_t) i];
-        pad.path = item["sample"].toString();
+        pad.path = SampleLibrary::findMoved (item["sample"].toString(), bundledDrums);
         pad.start = number (item, "start", 0.0, 0.0, 1.0 - PadSettings::shortest);
         pad.end = number (item, "end", 1.0, pad.start + PadSettings::shortest, 1.0);
         pad.pitch = number (item, "pitch", 0.0, -PadSettings::maxPitch, PadSettings::maxPitch);
