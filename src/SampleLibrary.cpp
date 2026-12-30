@@ -245,7 +245,8 @@ juce::String SampleLibrary::findMoved (const juce::String& path, const juce::Fil
     if (! path.contains (marker) || juce::File::createFileWithoutCheckingPath (path).existsAsFile())
         return path;
 
-    const auto here = bundled.getChildFile (path.fromLastOccurrenceOf (marker, false, false));
+    // 0.3.0 called Drumkit 1 something else
+    const auto here = bundled.getChildFile (path.fromLastOccurrenceOf (marker, false, false).replace ("ZPLO Drumkit\\", "Drumkit 1\\"));
     return here.existsAsFile() ? here.getFullPathName() : path;
 }
 

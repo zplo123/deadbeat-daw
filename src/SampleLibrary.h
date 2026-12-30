@@ -27,7 +27,7 @@ struct SampleLibrary
         bool hasDrums = false;        // a real genre, rather than a folder like FX or Vocals
         std::array<int, numTypes> counts {};
 
-        bool isKit() const    { return name.endsWithIgnoreCase ("kit"); }     // one kit, such as the drums that come with it, rather than a genre
+        bool isKit() const    { return name.trimCharactersAtEnd ("0123456789 ").endsWithIgnoreCase ("kit"); }     // one kit, such as Drumkit 1, rather than a genre
     };
 
     juce::File folder;

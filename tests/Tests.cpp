@@ -333,7 +333,7 @@ struct DrumTests final : juce::UnitTest
             const auto library = SampleLibrary::scan (juce::File (DEADBEAT_ASSETS).getSiblingFile (SampleLibrary::bundledName), std::atomic<bool> { false });
             expectEquals ((int) library->genres.size(), 1);
             expect (library->genres[0].hasDrums);
-            expectEquals (library->genres[0].name, juce::String ("Zplo drumkit"));
+            expectEquals (library->genres[0].name, juce::String ("Drumkit 1"));
             for (const auto type : { SampleLibrary::kicks, SampleLibrary::snares, SampleLibrary::claps, SampleLibrary::hats, SampleLibrary::percussion })
                 expect (! library->find (0, type, {}).empty(), SampleLibrary::typeNames[(size_t) type]);
             for (const auto& sound : library->sounds)
@@ -365,6 +365,10 @@ struct DrumTests final : juce::UnitTest
             expectEquals (SampleLibrary::findMoved ("C:\\kits\\HOUSE\\KICKS\\Kick 01.wav", now), juce::String ("C:\\kits\\HOUSE\\KICKS\\Kick 01.wav"));
             expectEquals (SampleLibrary::findMoved (drum.getFullPathName(), root), drum.getFullPathName());
             expectEquals (SampleLibrary::findMoved ({}, now), juce::String());
+
+            const auto renamed = now.getChildFile ("Drumkit 1/Kicks/boom.wav");
+            renamed.create();
+            expectEquals (SampleLibrary::findMoved (now.getFullPathName() + "\\ZPLO Drumkit\\Kicks\\boom.wav", now), renamed.getFullPathName());
             root.deleteRecursively();
         }
     }
