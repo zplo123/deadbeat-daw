@@ -315,9 +315,9 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
     loadPads();
     wantsStarterKit = true;
 
-    // A folder that's gone, such as the last version's, makes way for the drums that came with this one
+    // The drums that came with it, unless another folder was chosen and is still there
     const juce::File savedFolder (settings.getValue (libraryKey)), bundled = SampleLibrary::findBundledFolder();
-    scanLibrary (savedFolder == juce::File() ? SampleLibrary::findDefaultFolder() : savedFolder.isDirectory() || ! bundled.isDirectory() ? savedFolder : bundled);
+    scanLibrary (bundled.isDirectory() && ! savedFolder.isDirectory() ? bundled : savedFolder);
     setWantsKeyboardFocus (true);
     setSize (1440, 900);
     open (Pop::playlist);
@@ -1634,19 +1634,19 @@ void MainComponent::fillKit (int machine, int genre)
 
 void MainComponent::fillStarterKit (Project& p, int machine)
 {
-    constexpr std::array<const char*, numPads> usual { "House kick 54", "Hip hop snare 224", "Hip hop clap 48", "Hip hop hat 85", "Hip hop open hat 25", "Hip hop perc 55" };
+    const auto bundled = SampleLibrary::findBundledFolder();
     const auto genre = getStarterGenre();
-    if (genre < 0)
-        return;
-    for (size_t pad = 0; pad < usual.size(); ++pad)
+    for (size_t pad = 0; pad < (size_t) numPads; ++pad)
     {
-        const auto& all = library->sounds;
-        const auto found = std::find_if (all.begin(), all.end(), [&] (const SampleLibrary::Sound& s) { return s.title.equalsIgnoreCase (usual[pad]); });
-        if (const auto* pick = found != all.end() ? &*found : library->pickFor ((int) pad, genre, random))
-        {
-            p.kits[(size_t) machine][pad].path = pick->path;
-            p.kits[(size_t) machine][pad].resetTrim();
-        }
+        juce::String path;
+        if (const auto usual = SampleLibrary::getStarterDrum ((int) pad, bundled); usual.existsAsFile())
+            path = usual.getFullPathName();
+        else if (const auto* pick = genre >= 0 ? library->pickFor ((int) pad, genre, random) : nullptr)
+            path = pick->path;
+        if (path.isEmpty())
+            continue;
+        p.kits[(size_t) machine][pad].path = path;
+        p.kits[(size_t) machine][pad].resetTrim();
     }
 }
 
@@ -1689,7 +1689,7 @@ void MainComponent::scanLibrary (const juce::File& folder)
 
             // A new project starts with the usual drums, and isn't "changed" by them
             const auto untouched = ! self->document.hasChangedSinceSaved() && self->document.getFile() == juce::File();
-            if (std::exchange (self->wantsStarterKit, false) && untouched && self->getStarterGenre() >= 0)
+            if (std::exchange (self->wantsStarterKit, false) && untouched)
             {
                 self->editProject ([&] (Project& p) { self->fillStarterKit (p, 0); });
                 self->loadPads();

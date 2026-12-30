@@ -346,6 +346,15 @@ struct DrumTests final : juce::UnitTest
             for (int pad = 0; pad < numPads; ++pad)
                 expect (library->pickFor (pad, 0, random) != nullptr);
             expect (library->pickFor (4, 0, random)->title.startsWith ("Open hat "));
+
+            const std::array<juce::String, numPads> usual { "Kick 2", "Snare 3", "Clap 4", "Hat 5", "Open hat 2", "Perc 1" };
+            for (int pad = 0; pad < numPads; ++pad)
+            {
+                const auto* sound = library->findPath (SampleLibrary::getStarterDrum (pad, library->folder).getFullPathName());
+                expect (sound != nullptr);
+                if (sound != nullptr)
+                    expectEquals (sound->title, usual[(size_t) pad]);
+            }
             for (const auto* title : { "Kick 1", "Kick 16", "Snare 14", "Clap 33", "Hat 11", "Open hat 4", "Perc 7" })
             {
                 const auto found = library->find (-1, -1, title);
@@ -1009,10 +1018,9 @@ int main (int argc, char** argv)
 
     if (argc > 1 && juce::String (argv[1]) == "--drums")
     {
-        juce::ScopedJuceInitialiser_GUI gui;                 // following a shortcut needs it
         const std::atomic<bool> never { false };
-        const auto library = SampleLibrary::scan (SampleLibrary::findDefaultFolder(), never);
-        for (const auto* name : { "House kick 54", "Hip hop snare 224", "Hip hop clap 48", "Hip hop hat 85", "Hip hop open hat 25", "Hip hop perc 55" })
+        const auto library = SampleLibrary::scan (juce::File (DEADBEAT_ASSETS).getSiblingFile (SampleLibrary::bundledName), never);
+        for (const auto* name : { "Kick 2", "Snare 3", "Clap 4", "Hat 5", "Open hat 2", "Perc 1" })
         {
             const auto found = std::find_if (library->sounds.begin(), library->sounds.end(), [&] (const SampleLibrary::Sound& s) { return s.title.equalsIgnoreCase (name); });
             std::cout << name << ": " << (found != library->sounds.end() ? juce::File (found->path).getFileName() : juce::String ("NOT THERE")) << std::endl;

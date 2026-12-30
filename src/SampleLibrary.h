@@ -58,8 +58,8 @@ struct SampleLibrary
     // given folder. Any other path comes back as it was.
     static juce::String findMoved (const juce::String& path, const juce::File& bundled);
 
-    // Sorted samples behind a Samples shortcut on the desktop, or else the bundled drums.
-    static juce::File findDefaultFolder();
+    // The bundled drum that a new drum machine starts with on this row.
+    static juce::File getStarterDrum (int pad, const juce::File& bundled);
 };
 
 using LibraryPtr = std::shared_ptr<const SampleLibrary>;

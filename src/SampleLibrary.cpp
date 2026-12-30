@@ -250,18 +250,12 @@ juce::String SampleLibrary::findMoved (const juce::String& path, const juce::Fil
     return here.existsAsFile() ? here.getFullPathName() : path;
 }
 
-juce::File SampleLibrary::findDefaultFolder()
+juce::File SampleLibrary::getStarterDrum (int pad, const juce::File& bundled)
 {
-    // getLinkedTarget() would return the .lnk file itself; this returns where it points
-    const auto path = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("Samples.lnk").getNativeLinkedTarget();
-
-    const auto target = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
-    const auto sorted = target.getChildFile ("NEWPACK"), bundled = findBundledFolder();
-
-    if (target != juce::File() && sorted.isDirectory())
-        return sorted;
-
-    return bundled.isDirectory() ? bundled : target.isDirectory() ? target : juce::File();
+    // Kick 2, Snare 3, Clap 4, Hat 5, Open hat 2 and Perc 1
+    constexpr std::array names { "Kicks/zplo - 2nd kick.wav", "Snares/zplo - alternate snare.wav", "Claps/zplo - leland clap.wav",
+                                 "Hats/zplo - hurberry hihat.wav", "Hats/zplo - breakingbad openhat.wav", "Rims & Percs/zplo - clout perc.wav" };
+    return bundled.getChildFile ("Drumkit 1").getChildFile (names[(size_t) pad]);
 }
 
 } // namespace deadbeat
