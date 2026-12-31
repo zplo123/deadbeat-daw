@@ -17,6 +17,7 @@
 #include "WriterTests.h"
 #include "StudioTests.h"
 #include "SynthTests.h"
+#include "UpdaterTests.h"
 #include <map>
 #include <numeric>
 #include <thread>
@@ -453,6 +454,7 @@ struct ProjectTests final : juce::UnitTest
 
 static EngineTests engineTests;
 static DrumTests drumTests;
+static UpdaterTests updaterTests;
 static ProjectTests projectTests;
 static EffectTests effectTests;
 static DynamicEqTests dynamicEqTests;

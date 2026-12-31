@@ -19,6 +19,7 @@
 #include "SampleBrowser.h"
 #include "SettingsPanel.h"
 #include "SynthView.h"
+#include "Updater.h"
 #include "engine/Export.h"
 #include "engine/FastAudio.h"
 #include "engine/StreamMirror.h"
@@ -41,6 +42,9 @@ public:
 
     std::function<void (const juce::String&)> onTitleChange;
     std::function<void (const juce::URL&)> onWebPage = [] (const juce::URL& page) { page.launchInDefaultBrowser(); };
+    std::function<void (const juce::File& project)> onRestart = [] (const juce::File&) {};     // as the new version, with this project open if there is one
+    std::function<juce::Result (updates::Release&)> findUpdate = updates::findNewest;
+    juce::File app = juce::File::getSpecialLocation (juce::File::currentExecutableFile);       // what an update replaces
 
     void openFile (const juce::File&);
     void carryOut (std::vector<assistant::Request>);      // what was typed, as one change, so one undo takes it all back
@@ -123,6 +127,10 @@ private:
     void showFileMenu();
     void showSettings (bool);
     void setLook (const theme::Look&);
+    void checkForUpdate();
+    void offerUpdate (const updates::Release&);
+    void getUpdate (const updates::Release&);
+    void finishUpdate();                          // once it's been downloaded
     void showAudioSettings();
     Latency getLatency();
     LatencyView::State getLatencyState();
@@ -233,6 +241,7 @@ private:
     PatchShelf shelf;
     ChainShelf chains;
     juce::Component::SafePointer<juce::DialogWindow> audioWindow;
+    bool updateReady = false;                     // downloaded, but not in place yet
 
     std::optional<int> measuredLatency;           // for the device as it's set now
     juce::String interfaceDriver;                 // the ASIO driver for the interface Windows is using, if there is one

@@ -6,18 +6,20 @@
 namespace deadbeat
 {
 
-// How Deadbeat looks: its style, its three colours and its letters. Everything changes as soon as it's picked.
+// How Deadbeat looks: its style, its three colours and its letters. Everything changes as soon as it's picked. Its version is at the bottom.
 class SettingsPanel final : public juce::Component, private juce::ChangeListener
 {
 public:
-    static constexpr int width = 432, height = 484;
+    static constexpr int width = 432, height = 534;
 
     SettingsPanel();
     ~SettingsPanel() override;
 
     std::function<void (const theme::Look&)> onChange;
     std::function<theme::Look (int style)> getLast;       // with the colours that style had when it was last used
-    std::function<void()> onClose;
+    std::function<void()> onClose, onUpdate;
+
+    void setUpdate (const juce::String& says, const juce::String& button, bool enabled = true);
 
     void refresh();                                       // to the look as it is now
     void paint (juce::Graphics&) override;
@@ -32,7 +34,9 @@ private:
     void change (std::function<void (theme::Look&)>);
     void pick (int row);                                  // any colour at all, or -1 to put that away
 
-    juce::TextButton closeButton { "X" };
+    juce::TextButton closeButton { "X" }, updateButton;
+    juce::String version;
+    juce::Rectangle<int> versionPlace;
     std::vector<std::unique_ptr<juce::TextButton>> styles, fonts, more;
     std::vector<std::unique_ptr<Swatch>> swatches;
     juce::ColourSelector any { juce::ColourSelector::showColourAtTop | juce::ColourSelector::editableColour | juce::ColourSelector::showColourspace, 4, 6 };

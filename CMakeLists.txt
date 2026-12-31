@@ -62,7 +62,8 @@ set(DEADBEAT_ENGINE
     src/assistant/Doer.cpp
     src/assistant/Help.cpp
     src/engine/Wavetables.cpp
-    src/SampleLibrary.cpp)
+    src/SampleLibrary.cpp
+    src/Updater.cpp)
 
 set(DEADBEAT_UI
     src/MidiKeys.cpp
@@ -114,10 +115,12 @@ function(deadbeat_configure target)
         JUCE_DIRECTSOUND=0
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
-        JUCE_STRICT_REFCOUNTEDPOINTER=1)
+        JUCE_STRICT_REFCOUNTEDPOINTER=1
+        DEADBEAT_VERSION="${PROJECT_VERSION}")
     target_link_libraries(${target} PRIVATE
         juce::juce_audio_devices
         juce::juce_audio_formats
+        juce::juce_cryptography
         juce::juce_dsp
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
@@ -130,7 +133,6 @@ target_sources(Deadbeat PRIVATE
     ${DEADBEAT_UI}
     src/Main.cpp)
 deadbeat_configure(Deadbeat)
-target_compile_definitions(Deadbeat PRIVATE DEADBEAT_VERSION="${PROJECT_VERSION}")
 target_link_libraries(Deadbeat PRIVATE
     DeadbeatFonts
     juce::juce_audio_utils
@@ -154,7 +156,7 @@ target_compile_definitions(DeadbeatUiTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(DeadbeatUiTests PRIVATE DeadbeatFonts juce::juce_audio_utils juce::juce_gui_extra)
 
 enable_testing()
-foreach(group Engine Drums Project DynamicEq Meters Grains Assistant Doer Effects Effects2 Effects3 Studio Mixer Song Clips Shaper Shaper2 Shaper3 Shaper4 Presets1 Presets2 Writer Synth
+foreach(group Engine Drums Project Updates DynamicEq Meters Grains Assistant Doer Effects Effects2 Effects3 Studio Mixer Song Clips Shaper Shaper2 Shaper3 Shaper4 Presets1 Presets2 Writer Synth
               Ringing1 Ringing2 Ringing3 Mash1 Mash2 Mash3 Sounds Pictures1 Pictures2 Pictures3)
     add_test(NAME ${group} COMMAND DeadbeatTests --only ${group})
 endforeach()

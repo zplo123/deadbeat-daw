@@ -21,6 +21,8 @@ It's a work in progress, and it's built with AI. Found a bug or have an idea? [O
 
 It comes with 85 kicks, snares, claps, hats and percs made by Zplo, in the `Deadbeat Drums` folder. To use your own, click a drum and choose the folder your samples are in.
 
+To get a new version, open **Settings** and click **Check for updates**.
+
 ## Build it
 
 You need Windows 10 or 11, Git, and Visual Studio 2022 or newer with the C++ workload.

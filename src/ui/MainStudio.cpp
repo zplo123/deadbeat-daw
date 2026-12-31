@@ -1,4 +1,4 @@
-// The parts of the main window that record, automate, mirror and export.
+// The parts of the main window that record, automate, mirror, export and update.
 #include "MainComponent.h"
 #include "engine/Treatment.h"
 #include "engine/TableStore.h"
@@ -934,7 +934,7 @@ void MainComponent::exportTo (const juce::File& file)
     [this, file, lost] (juce::Result result)
     {
         if (result.failed())
-            return result.getErrorMessage().isEmpty() ? void() : warn ("Export to WAV", result.getErrorMessage());
+            return warn ("Export to WAV", result.getErrorMessage());
         auto text = "Saved " + file.getFullPathName();
         if (! lost->isEmpty())
             text << "\n\nThese sounds are missing, so they're not in it: " << lost->joinIntoString (", ");
@@ -962,10 +962,86 @@ void MainComponent::exportWith (const juce::String& title, const juce::String& t
         {
             if (self == nullptr)
                 return;
+            const auto cancelled = self->exportCancelled && result.failed();       // before the window goes, which counts as cancelling too
             self->exportWindow = nullptr;
             self->grabKeyboardFocus();
-            done (result);
+            if (! cancelled)
+                done (result);
         });
+    });
+}
+
+//==============================================================================
+void MainComponent::checkForUpdate()
+{
+    lookPanel.setUpdate ("Checking...", "Check for updates", false);
+    workers.addJob ([find = findUpdate, self = SafePointer<MainComponent> (this)]
+    {
+        updates::Release release;
+        const auto result = find (release);
+        juce::MessageManager::callAsync ([self, release, result]
+        {
+            if (self == nullptr)
+                return;
+            const auto isNew = result.wasOk() && updates::isNewer (release.version, DEADBEAT_VERSION);
+            self->lookPanel.setUpdate (isNew ? "Version " + release.version + " is out" : result.wasOk() ? juce::String (DEADBEAT_VERSION " is the newest version") : juce::String ("Version " DEADBEAT_VERSION),
+                                       isNew ? "Update" : "Check for updates");
+            if (result.failed())
+                warn ("Check for updates", result.getErrorMessage());
+            else if (isNew)
+                self->offerUpdate (release);
+        });
+    });
+}
+
+void MainComponent::offerUpdate (const updates::Release& release)
+{
+    const auto text = "Deadbeat " + release.version + " is out. You have " DEADBEAT_VERSION ".\n\nIt's a " + juce::File::descriptionOfSizeInBytes (release.size)
+                      + " download. Deadbeat closes and opens again to finish, and asks about saving your song first.";
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions::makeOptionsYesNoCancel (juce::MessageBoxIconType::InfoIcon, "Update Deadbeat", text, "Update now", "What's new", "Not now", this),
+                                  [release, self = SafePointer<MainComponent> (this)] (int button)
+    {
+        if (self == nullptr)
+            return;
+        if (button == 1)
+            self->getUpdate (release);
+        else if (button == 2)
+            self->onWebPage (juce::URL (release.page));
+    });
+}
+
+void MainComponent::getUpdate (const updates::Release& release)
+{
+    if (exportWindow != nullptr)
+        return;
+    if (take != nullptr || takingKeys)
+        return warn ("Update Deadbeat", "You're recording. Stop first, then update.");
+
+    exportWith ("Update Deadbeat", "Downloading version " + release.version, [release, to = app] (const std::function<bool (double)>& onProgress) { return updates::fetch (release, to, onProgress); },
+                [this, release] (juce::Result result)
+    {
+        if (result.failed())
+            return warn ("Update Deadbeat", result.getErrorMessage());
+        updateReady = true;
+        lookPanel.setUpdate ("Version " + release.version + " is ready", "Restart to update");
+        finishUpdate();
+    });
+}
+
+void MainComponent::finishUpdate()
+{
+    if (take != nullptr || takingKeys)
+        return warn ("Update Deadbeat", "You're recording. Stop first, then update.");
+
+    ifSafeToClose ([this]
+    {
+        if (const auto result = updates::install (app); result.failed())
+        {
+            updateReady = false;
+            lookPanel.setUpdate ("Version " DEADBEAT_VERSION, "Check for updates");
+            return warn ("Update Deadbeat", result.getErrorMessage());
+        }
+        onRestart (document.getFile());
     });
 }
 
@@ -1047,7 +1123,7 @@ void MainComponent::consolidate (std::set<std::uint32_t> clips)
     [this, groups, lost] (juce::Result result)
     {
         if (result.failed())
-            return result.getErrorMessage().isEmpty() ? void() : warn ("Consolidate", result.getErrorMessage());
+            return warn ("Consolidate", result.getErrorMessage());
 
         std::uint32_t made = 0;
         auto full = false;

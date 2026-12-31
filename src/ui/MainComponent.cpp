@@ -76,6 +76,7 @@ MainComponent::MainComponent (juce::PropertiesFile& s, bool openAudio) : setting
         return last.isEmpty() ? theme::Look::usual (style) : theme::Look::fromString (last);
     };
     lookPanel.onClose = [this] { showSettings (false); };
+    lookPanel.onUpdate = [this] { updateReady ? finishUpdate() : checkForUpdate(); };
     nav.onSettings = [this] { showSettings (! lookPanel.isVisible()); };
     nav.onTip = [this] { onWebPage (juce::URL ("https://streamelements.com/spaghettisauce123_/tip")); };
     startAssistant();

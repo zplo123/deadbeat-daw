@@ -2,6 +2,7 @@
 // With --pictures "folder" it also saves a picture of every screen.
 #include "engine/DrumPatterns.h"
 #include "ui/MainComponent.h"
+#include <juce_cryptography/juce_cryptography.h>
 #include <iostream>
 
 extern "C" __declspec (dllimport) long __stdcall DwmGetWindowAttribute (void* window, unsigned long attribute, void* value, unsigned long size);
@@ -2352,6 +2353,64 @@ struct UiTests final : juce::UnitTest
             }
             theme::apply ({});
             expectEquals (clips (w.saved()), clips (before));
+        }
+
+        if (group ("Updates are looked for from Settings, and the song comes back afterwards"))
+        {
+            const auto root = juce::File::createTempFile ("update"), zip = root.getChildFile ("new.zip"), app = root.getChildFile ("app/Deadbeat.exe");
+            app.create();
+            app.replaceWithText ("old app");
+            juce::ZipFile::Builder builder;
+            builder.addEntry (new juce::MemoryInputStream ("new app", 7, true), 9, "Deadbeat DAW/Deadbeat.exe", juce::Time::getCurrentTime());
+            {
+                juce::FileOutputStream out (zip);
+                builder.writeToStream (out, nullptr);
+            }
+            updates::Release found;
+            found.version = DEADBEAT_VERSION;
+            found.page = updates::downloadPage;
+            found.zip = juce::URL (zip);
+            found.size = zip.getSize();
+            found.sha256 = juce::SHA256 (zip).toHexString();
+
+            Window w { basic() };
+            w.main->app = app;
+            w.main->findUpdate = [&found] (updates::Release& r) { r = found; return juce::Result::ok(); };
+            std::vector<juce::File> restarts;
+            w.main->onRestart = [&] (const juce::File& project) { restarts.push_back (project); };
+            const auto answer = [&w] (const juce::String& button)
+            {
+                auto* box = juce::Component::getCurrentlyModalComponent();
+                auto* b = box != nullptr ? Window::find (*box, [&] (juce::Component& c) { auto* it = dynamic_cast<juce::Button*> (&c); return it != nullptr && it->getButtonText() == button; }) : nullptr;
+                if (b != nullptr)
+                    dynamic_cast<juce::Button*> (b)->triggerClick();
+                w.wait (300);
+                return b != nullptr;
+            };
+
+            w.click ("Settings");
+            w.click ("Check for updates");
+            w.wait (200);
+            expect (juce::Component::getCurrentlyModalComponent() == nullptr && w.button ("Check for updates").isEnabled(), "it's the newest");
+
+            found.version = "99.0.0";
+            w.click ("Check for updates");
+            w.wait (200);
+            expect (answer ("What's new"));
+            expect (w.pages.contains (updates::downloadPage));
+            w.picture ("settings-update");
+            w.click ("Update");
+            w.wait (200);
+            expect (answer ("Not now") && restarts.empty() && app.loadFileAsString() == "old app");
+
+            w.click ("Update");
+            w.wait (200);
+            expect (answer ("Update now"));
+            for (int i = 0; i < 50 && restarts.empty(); ++i)
+                w.wait (100);
+            expect (restarts.size() == 1 && restarts[0] == w.projectFile.getFile());
+            expectEquals (app.loadFileAsString(), juce::String ("new app"));
+            root.deleteRecursively();
         }
 
         if (group ("The mixer: a track's effects listed, dragged into order, and the next one shown when one goes"))

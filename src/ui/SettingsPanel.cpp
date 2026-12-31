@@ -49,6 +49,8 @@ SettingsPanel::SettingsPanel()
     setUpButton (*this, closeButton, {}, [this] { onClose(); });
     closeButton.setTitle ("Close settings");
     theme::setKind ({ &closeButton }, theme::Key::name);
+    setUpButton (*this, updateButton, {}, [this] { onUpdate(); });
+    setUpdate ("Version " DEADBEAT_VERSION, "Check for updates");
 
     const auto addAll = [this] (auto& into, const auto& all, const juce::String& what, auto&& set)
     {
@@ -96,6 +98,14 @@ SettingsPanel::SettingsPanel()
 }
 
 SettingsPanel::~SettingsPanel()    { any.removeChangeListener (this); }
+
+void SettingsPanel::setUpdate (const juce::String& says, const juce::String& button, bool enabled)
+{
+    version = says;
+    updateButton.setButtonText (button);
+    updateButton.setEnabled (enabled);
+    repaint();
+}
 
 void SettingsPanel::change (std::function<void (theme::Look&)> how)
 {
@@ -171,6 +181,8 @@ void SettingsPanel::paint (juce::Graphics& g)
     g.drawText (picking >= 0 ? juce::String (rowNames[(size_t) picking]) : juce::String ("Font"), headings[2], juce::Justification::centredLeft);
     for (size_t i = 0; i < names.size(); ++i)
         g.drawText (rowNames[i], names[i], juce::Justification::centredLeft);
+    g.setFont (theme::typed (15.0f));
+    g.drawText (version, versionPlace, juce::Justification::centredLeft);
 }
 
 void SettingsPanel::resized()
@@ -178,6 +190,10 @@ void SettingsPanel::resized()
     auto area = getLocalBounds();
     closeButton.setBounds (area.removeFromTop (46).removeFromRight (46).reduced (8));
     area.reduce (16, 12);
+
+    versionPlace = area.removeFromBottom (34);
+    updateButton.setBounds (versionPlace.removeFromRight (versionPlace.getWidth() / 2 - 4));
+    area.removeFromBottom (16);
 
     const auto place = [&area] (auto& all)
     {

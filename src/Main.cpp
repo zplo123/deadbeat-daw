@@ -55,6 +55,13 @@ private:
 class Application final : public juce::JUCEApplication
 {
 public:
+    // The new version starts here, as only one can run at a time and this is where the old one stops counting
+    ~Application() override
+    {
+        if (restarts)
+            app.startAsProcess (reopen == juce::File() ? juce::String() : reopen.getFullPathName().quoted());
+    }
+
     const juce::String getApplicationName() override       { return DEADBEAT_NAME; }
     const juce::String getApplicationVersion() override    { return DEADBEAT_VERSION; }
     bool moreThanOneInstanceAllowed() override             { return false; }
@@ -72,6 +79,14 @@ public:
 
         window = std::make_unique<MainWindow> (*settings.getUserSettings());
         open (commandLine);
+
+        window->getMain().onRestart = [this] (const juce::File& project)
+        {
+            restarts = true;
+            reopen = project;
+            quit();
+        };
+        updates::cleanUp (app);
     }
 
     void anotherInstanceStarted (const juce::String& commandLine) override
@@ -101,6 +116,9 @@ private:
     theme::LookAndFeel lookAndFeel;
     juce::ApplicationProperties settings;
     std::unique_ptr<MainWindow> window;
+    const juce::File app = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    juce::File reopen;
+    bool restarts = false;
 };
 
 } // namespace deadbeat
