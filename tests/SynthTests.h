@@ -17,7 +17,7 @@ inline std::vector<int> getNotes (const juce::String& patch)
         for (const auto& p : g.patches)
             if (p.name == patch)
             {
-                if (g.name == "808s and subs" || g.name == "Basses" || g.name.startsWith ("Growls") || g.name == "Riddim")
+                if (juce::StringArray { "808s and subs", "Basses", "House basses", "Bass house", "Future house and bounce", "Acid", "Growls and wobbles", "Riddim" }.contains (g.name))
                     return { 33 };
                 if (p.mono || g.name.startsWith ("Risers"))
                     return { 60 };
@@ -543,7 +543,7 @@ struct SynthTests final : juce::UnitTest
             expect (! rig.synth.scope.sounding && rig.peak() == 0.0f, p.name + " ends");
         }
 
-        beginTest ("Riddim presets are about as loud with their effects as without, and never clip");
+        beginTest ("Presets are about as loud with their effects as without, and never clip");
         for (const auto& g : SynthPatch::groups())
             for (const auto& p : g.patches)
                 if (! p.effects.empty())
@@ -554,11 +554,11 @@ struct SynthTests final : juce::UnitTest
                     wet.left = dry.left;
                     auto without = p;
                     without.effectsOn = false;
-                    playEffects (dry, without, 33);
-                    playEffects (wet, p, 33);
+                    playEffects (dry, without, getNotes (p.name).front());
+                    playEffects (wet, p, getNotes (p.name).front());
                     const auto a = getLoudest (dry), b = getLoudest (wet);
                     logMessage ("    " + p.name + ": dry " + juce::String (a, 1) + " dB, wet " + juce::String (b, 1) + " dB, peak " + juce::String (juce::Decibels::gainToDecibels (wet.peak()), 1));
-                    expect (std::abs (a - b) < 5.0 && wet.peak() < 1.0f && b > -24.0, p.name);
+                    expect (std::abs (a - b) < 5.0 && wet.peak() < 1.0f && b > (getNotes (p.name).size() > 1 ? -29.0 : -24.0), p.name);     // one note of a chord is quieter than all of it
                 }
 
         beginTest ("Presets: named once, in groups, with four macros that all do something");
@@ -568,7 +568,7 @@ struct SynthTests final : juce::UnitTest
                 names.add (p.name.toLowerCase());
             const auto total = names.size();
             names.removeDuplicates (false);
-            expect (names.size() == total && total > 95 && SynthPatch::groups().size() == 12);
+            expect (names.size() == total && total > 160 && SynthPatch::groups().size() == 17);
             expect (SynthPatch::factory().front().name == "Blank" && SynthPatch::factory ("No such thing").name == "Blank");
             for (const auto& g : SynthPatch::groups())
                 for (const auto& p : g.patches)

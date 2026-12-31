@@ -264,7 +264,7 @@ Place Doer::findPlace (const std::string& words, const Project& p, std::uint32_t
 
     // By the part it plays: from the name of its sound, the sort of sound it is, and what's written on it
     struct Part { const char* words; const char* groups; Note::By by; };
-    constexpr std::array<Part, 4> parts { { { "bass|bassline|sub|808|growl|wobble|reese|yoy|riddim|low end", "808s and subs|Basses|Growls and wobbles|Riddim", Note::By::bass }, { "lead|melody|pluck|bell|bells|arp|top", "Leads|Plucks|Bells|Arps and rhythms", Note::By::melody },
+    constexpr std::array<Part, 4> parts { { { "bass|bassline|sub|808|growl|wobble|reese|yoy|riddim|low end", "808s and subs|Basses|House basses|Bass house|Future house and bounce|Acid|Growls and wobbles|Riddim", Note::By::bass }, { "lead|melody|pluck|bell|bells|arp|top", "Leads|Club stabs and leads|Plucks|Bells|Arps and rhythms", Note::By::melody },
                                             { "chords|pad|pads|keys|piano|strings|organ", "Pads|Keys|Strings and brass", Note::By::chords }, { "riser|fx|impact|sweep|noise", "Risers, hits and noise", Note::By::you } } };
     for (const auto& part : parts)
         if (has (t, part.words))
@@ -294,9 +294,16 @@ int Doer::findPatch (const std::string& words, const std::vector<SynthPatch>& al
 {
     const auto t = text (words);
 
-    // By name
+    // The sorts of sound there are, by what they're called
+    static const std::vector<std::pair<const char*, const char*>> kinds {
+        { "acid|303", "Acid" }, { "bass house", "Bass house" }, { "future house|future bounce|bounce|bouncy", "Future house and bounce" }, { "house bass|deep house|tech house|slap house", "House basses" }, { "hoover|rave|stab|stabs", "Club stabs and leads" },
+        { "riddim|yoy|growl|screech|comb|dubstep|talking", "Riddim|Growls and wobbles" }, { "wobble|wob|wobbly", "Growls and wobbles" }, { "808|sub", "808s and subs" }, { "bass|reese|bassline", "Basses" }, { "pluck|plucky|plucks", "Plucks" }, { "pad|pads|atmosphere|ambient", "Pads" },
+        { "keys|piano|organ|rhodes", "Keys" }, { "bell|bells|glassy", "Bells" }, { "strings|brass|horns|string", "Strings and brass" }, { "arp|rhythm|sequence", "Arps and rhythms" }, { "riser|impact|sweep|noise|hit|fx", "Risers, hits and noise" }, { "lead|supersaw|saw", "Leads" } };
+    const auto isKind = std::any_of (kinds.begin(), kinds.end(), [&] (const auto& kind) { return juce::StringArray::fromTokens (kind.first, "|", "").contains (t); });
+
+    // By name. A sort of sound has to match all of it: "bass house" isn't Glass House.
     int best = -1;
-    auto least = 0.78;
+    auto least = isKind ? 0.99 : 0.78;
     for (size_t i = 0; i < all.size(); ++i)
         if (const auto a = alike (t, all[i].name); a > least)
         {
@@ -307,9 +314,6 @@ int Doer::findPatch (const std::string& words, const std::vector<SynthPatch>& al
         return best;
 
     // By the sort of sound, with a word or two about it
-    static const std::vector<std::pair<const char*, const char*>> kinds {
-        { "riddim|yoy|growl|screech|comb|dubstep|talking", "Riddim|Growls and wobbles" }, { "wobble|wob|wobbly", "Growls and wobbles" }, { "808|sub", "808s and subs" }, { "bass|reese|bassline", "Basses" }, { "pluck|plucky|plucks", "Plucks" }, { "pad|pads|atmosphere|ambient", "Pads" },
-        { "keys|piano|organ|rhodes", "Keys" }, { "bell|bells|glassy", "Bells" }, { "strings|brass|horns|string", "Strings and brass" }, { "arp|rhythm|sequence", "Arps and rhythms" }, { "riser|impact|sweep|noise|hit|fx", "Risers, hits and noise" }, { "lead|supersaw|saw", "Leads" } };
     String groups;
     for (const auto& [any, names] : kinds)
         if (groups.isEmpty() && has (t, any))

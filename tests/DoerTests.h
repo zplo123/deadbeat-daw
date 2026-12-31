@@ -90,6 +90,17 @@ struct DoerTests final : juce::UnitTest
         expect (copy != bass && strip (copy).effects.size() == 1);
         expect (say ("delete it") && p.song.tracks.size() == count + 1 && p.song.findTrack (copy) == nullptr);
 
+        for (const auto& [words, group] : std::vector<std::pair<const char*, const char*>> { { "add an acid bass", "Acid" }, { "add a synth with a bass house sound", "Bass house" }, { "add a synth with a bouncy sound", "Future house and bounce" }, { "add a synth with a deep house sound", "House basses" } })
+        {
+            const auto before = p;
+            const auto had = setting.chosen;
+            const auto done = say (words) && track (setting.chosen).kind == Pattern::Kind::notes;
+            const auto got = done ? groupOf (patchOf (setting.chosen).name) : juce::String ("nothing");
+            expect (got == group, juce::String (words) + ": " + got);
+            p = before;
+            setting.chosen = had;
+        }
+
         beginTest ("Notes and beats");
         expect (say ("change the key to f minor") && p.song.keyRoot == 5 && p.song.keyMinor);
         expect (say ("set the tempo to 143") && p.bpm == 143.0);

@@ -9,6 +9,7 @@ namespace
     using namespace param;
     using W = Wave;
     using F = FilterType;
+    using E = EffectType;
     using Points = std::vector<LfoShape::Point>;
 
     enum From { env1 = source::envs, env2, env3, lfo1, lfo2, lfo3, lfo4, m1, m2, m3, m4, hit = source::velocity, wheelUp = source::wheel };
@@ -255,6 +256,165 @@ namespace
         };
     }
 
+    // Deep, jackin, French, tech and slap house
+    std::vector<SynthPatch> houseBasses()
+    {
+        return {
+            Make ("Sublet").loud (1.00f).wave (1, W::due, 0.12f, 0.9f).wave (2, W::due, 0.5f, 0.35f, 12).filter (1, F::low24, 420, 0.12f, 0.2f, 0.5f).sub (0, 0.6f, 0).env (1, 0.003f, 0.45f, 0.35f, 0.09f).env (2, 0, 0.16f, 0, 0.08f)
+                .link (env2, cut1, octaves (2)).link (hit, cut1, octaves (0.8f)).macro (1, "Tone", { { cut1, octaves (2.5f) } }).macro (2, "Warmth", { { drive1, 0.5f } }).macro (3, "Pluck", { { decay2, 0.18f }, { res1, 0.3f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.45f } }).mono (0.04f),
+            Make ("Organ Donor").loud (1.00f).wave (1, W::due, 0, 1.0f).warped (1, Warp::fm, 0.22f).wave (2, W::due, 0, 0.62f, 19).filter (1, F::low, 3200, 0, 0.2f, 0.3f).sub (0, 0.45f, 0).env (1, 0, 0.35f, 0.45f, 0.05f).env (2, 0, 0.035f, 0, 0.03f)
+                .link (env2, warp1, 0.55f).link (env2, level2, 0.35f).macro (1, "Tone", { { cut1, octaves (2) }, { warp1, 0.2f } }).macro (2, "Drawbar", { { level2, 0.38f } }).macro (3, "Click", { { decay2, 0.14f } }).macro (4, "Length", { { decay1, 0.15f }, { sustain1, 0.5f } }).mono(),
+            Make ("Rent Party").loud (1.00f).wave (1, W::due, 0.5f, 0.9f).wave (2, W::pulse, 0, 0.5f, -12).filter (1, F::low24, 520, 0.35f, 0.3f, 0.5f).env (1, 0, 0.3f, 0.25f, 0.06f).env (2, 0, 0.13f, 0, 0.06f)
+                .link (env2, cut1, octaves (2.6f)).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (2.4f) } }).macro (2, "Squelch", { { res1, 0.4f } }).macro (3, "Dirt", { { drive1, 0.55f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.5f } }).mono (0.03f),
+            Make ("Jack of No Trades").loud (1.00f).wave (1, W::pulse, 0.12f, 0.95f).wave (2, W::due, 0, 0.6f, 12).warped (2, Warp::fm, 0.3f).filter (1, F::low24, 900, 0.28f, 0.4f, 0.6f).sub (0, 0.7f, 0).env (1, 0, 0.24f, 0, 0.04f).env (2, 0, 0.07f, 0, 0.04f)
+                .link (env2, cut1, octaves (2.8f)).link (env2, warp2, 0.4f).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Dirt", { { drive1, 0.5f } }).macro (3, "Nasal", { { pos1, 0.6f } }).macro (4, "Length", { { decay1, 0.2f }, { decay2, 0.12f } }).mono(),
+            Make ("Disco Debt").loud (1.00f).wave (1, W::due, 0.5f, 0.85f).wave (2, W::pulse, 0.3f, 0.5f, 12).filter (1, F::low24, 850, 0.22f, 0.25f, 0.6f).sub (0, 0.6f, 0).env (1, 0, 0.4f, 0.3f, 0.06f).env (2, 0, 0.11f, 0, 0.06f)
+                .link (env2, cut1, octaves (3.2f)).link (hit, cut1, octaves (1.3f)).macro (1, "Tone", { { cut1, octaves (2.2f) } }).macro (2, "Octave", { { level2, 0.45f } }).macro (3, "Dirt", { { drive1, 0.55f } }).macro (4, "Length", { { decay1, 0.18f }, { sustain1, 0.5f } }).mono()
+                .fx (E::chorus, { { 0, 0.4f }, { 1, 30 }, { 4, 25 } }),
+            Make ("French Exit").loud (0.90f).wave (1, W::due, 0.5f, 0.85f).spread (1, 2, 9, 0.4f).wave (2, W::due, 0.5f, 0.5f, 12).filter (1, F::low24, 480, 0.42f, 0.35f, 0.3f).sub (0, 0.6f, 0).env (1, 0.002f, 0.5f, 0.75f, 0.08f)
+                .lfo (1, bars2, round).link (lfo1, cut1, octaves (2.8f)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Squelch", { { res1, 0.38f } }).macro (3, "Sweep", { { rate1, 0.375f } }).macro (4, "Dirt", { { drive1, 0.5f } }).mono (0.03f)
+                .fx (E::phaser, { { 0, 0.2f }, { 1, 55 }, { 6, 30 } }),
+            Make ("Slap House Payment").loud (0.90f).wave (1, W::due, 0, 1.0f).warped (1, Warp::fm, 0.28f).wave (2, W::pulse, 0.2f, 0.45f, 12).filter (1, F::low24, 1500, 0.2f, 0.4f, 0.4f).sub (0, 0.7f, 0).env (1, 0, 0.5f, 0.55f, 0.06f).env (2, 0, 0.1f, 0, 0.05f).env (3, 0, 0.045f, 0, 0.04f)
+                .link (env2, warp1, 0.5f).link (env2, cut1, octaves (2)).link (env3, pitch2, bend (12)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Slap", { { decay2, 0.16f }, { warp1, 0.25f } }).macro (3, "Dirt", { { drive1, 0.5f } }).macro (4, "Length", { { decay1, 0.15f }, { sustain1, 0.4f } }).mono (0.06f)
+                .fx (E::saturator, { { 0, 6 }, { 1, 1 }, { 3, -3 } }),
+            Make ("Tech Support").loud (1.00f).wave (1, W::due, 0.08f, 1.0f).warped (1, Warp::fm, 0.38f).filter (1, F::low24, 640, 0.32f, 0.5f, 0.4f).sub (0, 0.85f, 0).env (1, 0, 0.22f, 0, 0.04f).env (2, 0, 0.06f, 0, 0.04f)
+                .link (env2, cut1, octaves (3)).link (env2, warp1, 0.35f).link (hit, warp1, 0.2f).macro (1, "Tone", { { cut1, octaves (2.2f) } }).macro (2, "Dirt", { { drive1, 0.4f } }).macro (3, "Rubber", { { warp1, 0.45f } }).macro (4, "Length", { { decay1, 0.22f }, { decay2, 0.12f } }).mono (0.02f),
+            Make ("Deep Pockets").loud (0.84f).wave (1, W::due, 0.4f, 0.8f).spread (1, 2, 12, 0.4f).wave (2, W::due, 0.25f, 0.6f).filter (1, F::low24, 560, 0.08f, 0.25f, 0.5f).sub (0, 0.6f, 0).env (1, 0.006f, 0.8f, 0.8f, 0.14f).env (2, 0.004f, 0.35f, 0.2f, 0.12f)
+                .lfo (1, bars2, wander).link (lfo1, cut1, octaves (0.7f)).link (env2, cut1, octaves (1.2f)).macro (1, "Tone", { { cut1, octaves (2.8f) } }).macro (2, "Warmth", { { drive1, 0.5f } }).macro (3, "Drift", { { det1, 0.4f }, { wide1, 0.4f } }).macro (4, "Pluck", { { sustain1, -0.8f }, { decay1, -0.15f } }).mono (0.06f),
+        };
+    }
+
+    // Loud, distorted and never the same from one note to the next
+    std::vector<SynthPatch> bassHouse()
+    {
+        return {
+            Make ("Bad Credit").loud (1.00f).wave (1, W::due, 0, 1.0f).warped (1, Warp::fm, 0.45f).wave (2, W::pulse, 0.3f, 0.6f, 12).filter (1, F::low24, 1100, 0.35f, 0.6f, 0.2f).sub (0, 0.55f, 0).env (1, 0, 0.3f, 0.6f, 0.04f).env (2, 0, 0.12f, 0.1f, 0.05f)
+                .link (env2, warp1, 0.5f).link (env2, cut1, octaves (2.2f)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Growl", { { warp1, 0.5f } }).macro (3, "Dirt", { { drive1, 0.4f } }).macro (4, "Length", { { sustain1, -0.6f }, { decay1, -0.1f } }).mono (0.03f)
+                .fx (E::distortion, { { 0, 2 }, { 1, 12 }, { 2, 15 }, { 3, 8000 }, { 4, -8 }, { 5, 55 } }).fx (E::ott, { { 0, 30 }, { 3, -2 } }),
+            Make ("Loan Sharp").loud (1.00f).wave (1, W::metal, 0.25f, 0.8f).wave (2, W::due, 0, 0.8f).warped (2, Warp::fm, 0.55f).filter (1, F::low, 2600, 0.3f, 0.5f, 0.2f).sub (0, 0.75f, 0).env (1, 0, 0.26f, 0.35f, 0.04f).env (2, 0, 0.09f, 0, 0.04f)
+                .link (env2, pos1, 0.5f).link (env2, warp2, 0.4f).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (-2) } }).macro (2, "Metal", { { pos1, 0.6f } }).macro (3, "Dirt", { { drive1, 0.45f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.55f } }).mono (0.02f)
+                .fx (E::saturator, { { 0, 9 }, { 1, 2 }, { 3, -3 } }).fx (E::ott, { { 0, 35 }, { 3, -3 } }),
+            Make ("Warehouse Lien").loud (0.96f).wave (1, W::pulse, 0.05f, 0.95f).wave (2, W::due, 0.5f, 0.6f, 12).warped (2, Warp::crush, 0.45f).filter (1, F::low24, 900, 0.4f, 0.55f, 0.3f).sub (0, 0.5f, 0).env (1, 0, 0.3f, 0.5f, 0.04f).env (2, 0, 0.15f, 0.05f, 0.05f)
+                .link (env2, cut1, octaves (3)).link (env2, warp2, 0.4f).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Crush", { { warp2, 0.5f }, { level2, 0.3f } }).macro (3, "Dirt", { { drive1, 0.4f } }).macro (4, "Length", { { sustain1, -0.5f }, { decay1, -0.1f } }).mono (0.03f)
+                .fx (E::bitcrusher, { { 0, 9 }, { 1, 14000 }, { 2, 35 } }).fx (E::clipper, { { 0, 3 }, { 1, -4 }, { 2, 40 } }),
+            Make ("Tenant from Hell").loud (1.00f).wave (1, W::growl, 0.2f, 1.0f).warped (1, Warp::fm, 0.2f).wave (2, W::due, 0.5f, 0.55f).mouth (1, 0.2f, 0.25f, 0.45f, 0.75f).sub (0, 0.55f, 0).env (1, 0, 0.4f, 0.8f, 0.05f).env (2, 0.03f, 0.16f, 0.1f, 0.06f)
+                .link (env2, cut1, 0.7f).link (env2, pos1, 0.5f).macro (1, "Mouth", { { cut1, 0.45f } }).macro (2, "Dirt", { { drive1, 0.4f } }).macro (3, "Rasp", { { warp1, 0.55f } }).macro (4, "Slower", { { decay2, 0.25f }, { env (1, attack), 0.14f } }).mono (0.03f)
+                .fx (E::distortion, { { 0, 0 }, { 1, 14 }, { 2, 20 }, { 3, 9000 }, { 4, -7 }, { 5, 60 } }).fx (E::ott, { { 0, 35 }, { 3, -2 } }),
+            Make ("Breaking and Entering").loud (1.00f).wave (1, W::due, 0.5f, 0.9f).warped (1, Warp::sync, 0.25f).wave (2, W::pulse, 0.15f, 0.6f).filter (1, F::low24, 1700, 0.35f, 0.5f, 0.2f).sub (0, 0.75f, 0).env (1, 0, 0.26f, 0.25f, 0.04f).env (2, 0, 0.1f, 0, 0.04f)
+                .link (env2, warp1, 0.7f).link (env2, cut1, octaves (2)).link (hit, warp1, 0.15f).macro (1, "Tone", { { cut1, octaves (1.8f) } }).macro (2, "Screech", { { warp1, 0.5f } }).macro (3, "Dirt", { { drive1, 0.45f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.6f } }).mono (0.02f)
+                .fx (E::distortion, { { 0, 0 }, { 1, 10 }, { 2, 10 }, { 3, 10000 }, { 4, -4 }, { 5, 50 } }),
+            Make ("Subprime").loud (0.86f).wave (1, W::due, 0.5f, 0.85f).spread (1, 4, 16, 0.4f).wave (2, W::due, 0.9f, 0.5f, 12).filter (1, F::low24, 420, 0.35f, 0.55f, 0.2f).sub (0, 0.6f, 0).env (1, 0.002f, 0.4f, 1, 0.05f)
+                .lfo (1, eighth, { { 0, 1 }, { 0.45f, 0.35f }, { 0.8f, 0 }, { 1, 0 } }).link (lfo1, cut1, octaves (3.6f)).macro (1, "Tone", { { cut1, octaves (1.8f) } }).macro (2, "Dirt", { { drive1, 0.4f } }).macro (3, "Speed", { { rate1, 0.25f } }).macro (4, "Squelch", { { res1, 0.4f } }).mono (0.04f)
+                .fx (E::saturator, { { 0, 8 }, { 1, 1 }, { 3, -4 } }).fx (E::ott, { { 0, 30 }, { 3, -2 } }),
+            Make ("Door Kicker").loud (1.00f).wave (1, W::due, 0.1f, 1.0f).warped (1, Warp::fm, 0.3f).wave (2, W::pulse, 0.4f, 0.4f, 12).filter (1, F::low24, 1300, 0.25f, 0.55f, 0.3f).sub (0, 0.8f, 0).env (1, 0, 0.32f, 0.15f, 0.04f).env (2, 0, 0.05f, 0, 0.04f).env (3, 0, 0.12f, 0, 0.05f)
+                .link (env2, pitch1, bend (19)).link (env2, pitch2, bend (19)).link (env3, warp1, 0.55f).link (env3, cut1, octaves (1.8f)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Kick", { { decay2, 0.18f } }).macro (3, "Dirt", { { drive1, 0.4f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.55f } }).mono()
+                .fx (E::clipper, { { 0, 4 }, { 1, -4 }, { 2, 30 } }),
+            Make ("Night Court").loud (0.80f).wave (1, W::machine, 0.2f, 0.9f).wave (2, W::due, 0.5f, 0.6f).warped (2, Warp::squeeze, 0.3f).filter (1, F::low24, 700, 0.35f, 0.5f, 0.2f).sub (0, 0.55f, 0).env (1, 0.002f, 0.4f, 1, 0.04f)
+                .lfo (1, half, steps ({ 1, 0.2f, 0.7f, 0, 0.9f, 0.4f, 0, 0.6f }), false).link (lfo1, cut1, octaves (3)).link (lfo1, pos1, 0.5f).link (lfo1, warp2, 0.3f).macro (1, "Tone", { { cut1, octaves (1.8f) } }).macro (2, "Machine", { { pos1, 0.5f }, { warp2, 0.4f } }).macro (3, "Dirt", { { drive1, 0.4f } }).macro (4, "Speed", { { rate1, 0.25f } }).mono (0.02f)
+                .fx (E::distortion, { { 0, 1 }, { 1, 8 }, { 2, 10 }, { 3, 7000 }, { 4, -7 }, { 5, 40 } }).fx (E::ott, { { 0, 25 }, { 3, -1 } }),
+            Make ("Dirty Money").loud (0.90f).wave (1, W::due, 0.5f, 0.9f).spread (1, 2, 7, 0.3f).wave (2, W::riddim, 0.3f, 0.6f, 0, Route::second).filter (1, F::low, 3200, 0.2f, 0.55f, 0.2f).filter (2, F::combPlus, 200, 0.35f, 0.1f, 1.0f, 0.7f).sub (0, 0.6f, 0).env (1, 0, 0.35f, 0.7f, 0.04f).env (2, 0, 0.14f, 0, 0.05f).tuned (2)
+                .link (env2, pos2, 0.6f).link (env2, cut1, octaves (1.5f)).macro (1, "Tone", { { cut1, octaves (-2.2f) } }).macro (2, "Scrape", { { pos2, 0.6f }, { level2, 0.3f } }).macro (3, "Dirt", { { drive1, 0.4f } }).macro (4, "Length", { { sustain1, -0.65f }, { decay1, -0.1f } }).mono (0.03f)
+                .fx (E::saturator, { { 0, 8 }, { 1, 2 }, { 3, -5 } }).fx (E::ott, { { 0, 30 }, { 3, -2 } }),
+        };
+    }
+
+    // Hollow, springy basses that jump, and a few that sit higher up
+    std::vector<SynthPatch> futureBasses()
+    {
+        return {
+            Make ("Future Rent").loud (1.00f).wave (1, W::pulse, 0.05f, 0.9f).wave (2, W::due, 0, 0.7f, 12).warped (2, Warp::fm, 0.45f).filter (1, F::low24, 1200, 0.45f, 0.3f, 0.6f).sub (0, 0.65f, 0).env (1, 0, 0.24f, 0.2f, 0.05f).env (2, 0, 0.09f, 0, 0.05f)
+                .link (env2, cut1, octaves (2.6f)).link (env2, warp2, 0.4f).link (hit, cut1, octaves (0.8f)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Metal", { { warp2, 0.45f } }).macro (3, "Dirt", { { drive1, 0.5f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.55f } }).mono (0.03f)
+                .fx (E::reverb, { { 0, 0.5f }, { 1, 30 }, { 3, 400 }, { 6, 10 } }),
+            Make ("Lizard Tax").loud (1.00f).wave (1, W::due, 0, 1.0f).warped (1, Warp::fm, 0.5f).wave (2, W::due, 0, 0.6f, 19).warped (2, Warp::fm, 0.25f).filter (1, F::low24, 1900, 0.35f, 0.35f, 0.5f).sub (0, 0.75f, 0).env (1, 0, 0.28f, 0.2f, 0.05f).env (2, 0, 0.07f, 0, 0.04f)
+                .link (env2, warp1, 0.45f).link (env2, cut1, octaves (2)).link (hit, warp1, 0.15f).macro (1, "Tone", { { cut1, octaves (1.8f) } }).macro (2, "Bite", { { warp1, 0.4f }, { decay2, 0.1f } }).macro (3, "Fifth", { { level2, 0.38f } }).macro (4, "Length", { { decay1, 0.22f }, { sustain1, 0.55f } }).mono (0.02f)
+                .fx (E::saturator, { { 0, 6 }, { 1, 1 }, { 3, -3 } }),
+            Make ("Bounce House").loud (1.00f).wave (1, W::due, 0.5f, 0.85f, 12).spread (1, 4, 14, 0.7f).wave (2, W::due, 0, 0.85f).warped (2, Warp::fm, 0.35f).filter (1, F::low24, 1500, 0.2f, 0.3f, 0.5f).sub (0, 0.9f, 0).env (1, 0, 0.36f, 0, 0.06f).env (2, 0, 0.12f, 0, 0.06f).env (3, 0, 0.04f, 0, 0.03f)
+                .link (env2, cut1, octaves (2.8f)).link (env3, pitch2, bend (12)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Bounce", { { decay2, 0.16f }, { warp2, 0.4f } }).macro (3, "Wide", { { det1, 0.35f }, { level1, 0.2f } }).macro (4, "Length", { { decay1, 0.22f }, { release1, 0.15f } }).mono()
+                .fx (E::ott, { { 0, 25 }, { 3, 2 } }),
+            Make ("Trampoline Fee").loud (1.00f).wave (1, W::pulse, 0.1f, 0.9f).wave (2, W::due, 0.1f, 0.7f).filter (1, F::low24, 1000, 0.35f, 0.3f, 0.6f).sub (0, 0.6f, 0).env (1, 0, 0.28f, 0.15f, 0.06f).env (2, 0, 0.1f, 0, 0.05f).env (3, 0, 0.09f, 0, 0.05f)
+                .link (env3, pitch1, bend (-12)).link (env3, pitch2, bend (-12)).link (env2, cut1, octaves (2.4f)).macro (1, "Tone", { { cut1, octaves (2.2f) } }).macro (2, "Spring", { { decay3, 0.16f } }).macro (3, "Dirt", { { drive1, 0.55f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.55f } }).mono(),
+            Make ("Hollow Promise").loud (1.00f).wave (1, W::due, 1.0f, 0.95f).wave (2, W::pulse, 0.02f, 0.5f, 19, Route::second).filter (1, F::low24, 1400, 0.3f, 0.2f, 0.6f).filter (2, F::notch, 700, 0.3f, 0, 0.5f).sub (0, 0.6f, 0).env (1, 0, 0.3f, 0.35f, 0.06f).env (2, 0, 0.11f, 0, 0.06f)
+                .link (env2, cut1, octaves (2)).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Hollow", { { level2, 0.42f } }).macro (3, "Dirt", { { drive1, 0.55f } }).macro (4, "Length", { { decay1, 0.18f }, { sustain1, 0.5f } }).mono (0.04f),
+            Make ("Elastic Budget").loud (1.00f).wave (1, W::due, 0.3f, 0.95f).warped (1, Warp::bend, 0.35f).wave (2, W::due, 0, 0.5f, 12).filter (1, F::low24, 760, 0.52f, 0.3f, 0.7f).sub (0, 0.6f, 0).env (1, 0, 0.3f, 0.25f, 0.06f).env (2, 0.012f, 0.12f, 0, 0.06f)
+                .link (env2, cut1, octaves (2.8f)).link (env2, warp1, 0.45f).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Stretch", { { warp1, 0.5f }, { decay2, 0.12f } }).macro (3, "Squelch", { { res1, 0.3f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.5f } }).mono (0.05f),
+            Make ("Spring Loaded").loud (1.00f).wave (1, W::due, 0, 1.0f, 12).warped (1, Warp::fm, 0.4f).wave (2, W::due, 0, 0.8f).filter (1, F::low, 5200, 0.1f, 0.25f, 0.3f).sub (0, 0.75f, 0).env (1, 0, 0.28f, 0, 0.05f).env (2, 0, 0.03f, 0, 0.03f).env (3, 0, 0.08f, 0, 0.04f)
+                .link (env2, pitch1, bend (24)).link (env3, warp1, 0.55f).link (hit, warp1, 0.15f).macro (1, "Tone", { { warp1, 0.4f } }).macro (2, "Donk", { { decay2, 0.16f }, { decay3, 0.12f } }).macro (3, "Dirt", { { drive1, 0.6f } }).macro (4, "Length", { { decay1, 0.22f } }).mono(),
+            Make ("Big Room Rate").loud (0.92f).wave (1, W::due, 0.5f, 0.85f).spread (1, 5, 13, 0.6f).wave (2, W::pulse, 0, 0.55f, 12).filter (1, F::low24, 2400, 0.15f, 0.45f, 0.4f).sub (0, 0.65f, 0).env (1, 0, 0.3f, 0.65f, 0.07f).env (2, 0, 0.14f, 0, 0.06f)
+                .link (env2, cut1, octaves (1.8f)).macro (1, "Tone", { { cut1, octaves (-2.4f) } }).macro (2, "Wide", { { det1, 0.35f } }).macro (3, "Dirt", { { drive1, 0.45f } }).macro (4, "Pluck", { { sustain1, -0.65f }, { decay1, -0.1f } }).mono (0.04f)
+                .fx (E::ott, { { 0, 30 }, { 3, -2 } }).fx (E::reverb, { { 0, 0.8f }, { 1, 40 }, { 3, 500 }, { 6, 12 } }),
+            Make ("Rubber Stamp").loud (1.00f).wave (1, W::fold, 0.3f, 0.95f).wave (2, W::pulse, 0.1f, 0.5f, 12).filter (1, F::low24, 1100, 0.3f, 0.35f, 0.6f).sub (0, 0.85f, 0).env (1, 0, 0.26f, 0, 0.04f).env (2, 0, 0.08f, 0, 0.04f)
+                .link (env2, pos1, 0.5f).link (env2, cut1, octaves (2.6f)).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (2) } }).macro (2, "Fold", { { pos1, 0.55f } }).macro (3, "Dirt", { { drive1, 0.5f } }).macro (4, "Length", { { decay1, 0.24f }, { decay2, 0.1f } }).mono(),
+        };
+    }
+
+    // One saw or square, a filter that sings, and a slide between notes
+    std::vector<SynthPatch> acid()
+    {
+        return {
+            Make ("Acid Test").loud (1.00f).wave (1, W::due, 0.5f, 1.0f).filter (1, F::low24, 420, 0.78f, 0.35f, 0.2f).env (1, 0, 0.6f, 0.5f, 0.03f).env (2, 0, 0.2f, 0, 0.08f)
+                .link (env2, cut1, octaves (3)).link (hit, cut1, octaves (1.8f)).macro (1, "Tone", { { cut1, octaves (3) } }).macro (2, "Squelch", { { res1, 0.2f }, { drive1, 0.3f } }).macro (3, "Dirt", { { drive1, 0.5f } }).macro (4, "Decay", { { decay2, 0.25f } }).mono (0.06f),
+            Make ("Acid Rain").loud (0.92f).wave (1, W::due, 1.0f, 1.0f).filter (1, F::low24, 380, 0.75f, 0.3f, 0.2f).env (1, 0, 0.6f, 0.5f, 0.03f).env (2, 0, 0.26f, 0, 0.08f)
+                .link (env2, cut1, octaves (2.8f)).link (hit, cut1, octaves (1.6f)).macro (1, "Tone", { { cut1, octaves (3) } }).macro (2, "Squelch", { { res1, 0.23f } }).macro (3, "Dirt", { { drive1, 0.6f } }).macro (4, "Decay", { { decay2, 0.25f } }).mono (0.07f)
+                .fx (E::delay, { { 0, 5 }, { 1, 35 }, { 2, 400 }, { 3, 4500 }, { 4, 18 } }),
+            Make ("Battery Acid").loud (1.00f).wave (1, W::due, 0.5f, 1.0f).filter (1, F::low24, 500, 0.72f, 0.6f, 0.2f).env (1, 0, 0.5f, 0.6f, 0.03f).env (2, 0, 0.18f, 0, 0.07f)
+                .link (env2, cut1, octaves (3)).link (hit, cut1, octaves (1.5f)).macro (1, "Tone", { { cut1, octaves (2.6f) } }).macro (2, "Squelch", { { res1, 0.26f } }).macro (3, "Square", { { pos1, 0.5f } }).macro (4, "Decay", { { decay2, 0.25f } }).mono (0.05f)
+                .fx (E::distortion, { { 0, 0 }, { 1, 18 }, { 2, 20 }, { 3, 7000 }, { 4, -9 }, { 5, 80 } }),
+            Make ("Silver Box").loud (1.00f).wave (1, W::due, 0.5f, 1.0f).filter (1, F::low24, 330, 0.62f, 0.12f, 0.3f).sub (0, 0.35f, 0).env (1, 0, 0.35f, 0.3f, 0.03f).env (2, 0, 0.14f, 0, 0.06f)
+                .link (env2, cut1, octaves (2.4f)).link (hit, cut1, octaves (2.4f)).link (hit, res1, 0.15f).macro (1, "Tone", { { cut1, octaves (3) } }).macro (2, "Squelch", { { res1, 0.3f } }).macro (3, "Square", { { pos1, 0.5f } }).macro (4, "Decay", { { decay2, 0.25f }, { decay1, 0.15f } }).mono (0.06f),
+            Make ("Corrosion").loud (0.90f).wave (1, W::due, 0.6f, 1.0f).filter (1, F::low24, 650, 0.85f, 0.55f, 0.2f).env (1, 0, 0.5f, 0.7f, 0.03f).env (2, 0, 0.24f, 0.05f, 0.08f)
+                .link (env2, cut1, octaves (3.2f)).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (2.4f) } }).macro (2, "Scream", { { drive1, 0.45f }, { res1, 0.13f } }).macro (3, "Square", { { pos1, 0.4f } }).macro (4, "Decay", { { decay2, 0.25f } }).mono (0.06f)
+                .fx (E::distortion, { { 0, 1 }, { 1, 14 }, { 2, 10 }, { 3, 8000 }, { 4, -9 }, { 5, 60 } }).fx (E::phaser, { { 0, 0.15f }, { 1, 50 }, { 6, 30 } }),
+            Make ("Acid Wash").loud (1.00f).wave (1, W::due, 0.5f, 0.85f).spread (1, 3, 9, 0.7f).wave (2, W::due, 1.0f, 0.5f, -12).filter (1, F::low24, 520, 0.6f, 0.3f, 0.3f).env (1, 0, 0.5f, 0.45f, 0.08f).env (2, 0, 0.22f, 0, 0.1f)
+                .link (env2, cut1, octaves (3)).link (hit, cut1, octaves (1.2f)).macro (1, "Tone", { { cut1, octaves (2.6f) } }).macro (2, "Squelch", { { res1, 0.32f } }).macro (3, "Wide", { { det1, 0.4f }, { wide1, 0.3f } }).macro (4, "Decay", { { decay2, 0.25f } }).mono (0.06f)
+                .fx (E::saturator, { { 0, 7 }, { 1, 1 }, { 3, 0 } }).fx (E::chorus, { { 0, 0.5f }, { 1, 40 }, { 4, 25 } }).fx (E::pingPong, { { 0, 5 }, { 1, 40 }, { 3, 500 }, { 4, 4500 }, { 5, 14 } }),
+            Make ("Warehouse Trip").loud (0.94f).wave (1, W::due, 0.5f, 1.0f).filter (1, F::low24, 260, 0.76f, 0.4f, 0.2f).env (1, 0, 0.5f, 0.6f, 0.03f).env (2, 0, 0.15f, 0, 0.06f)
+                .lfo (1, bars4, round).link (lfo1, cut1, octaves (3)).lfo (2, bars2, wander).link (lfo2, decay2, 0.2f).link (env2, cut1, octaves (2)).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (2.4f) } }).macro (2, "Squelch", { { res1, 0.22f } }).macro (3, "Dirt", { { drive1, 0.45f } }).macro (4, "Sweep", { { rate1, 0.375f } }).mono (0.06f),
+            Make ("Stomach Acid").loud (0.90f).wave (1, W::due, 0.7f, 0.95f).filter (1, F::low24, 240, 0.68f, 0.45f, 0.2f).sub (0, 0.6f, 0).env (1, 0, 0.5f, 0.45f, 0.05f).env (2, 0, 0.3f, 0, 0.1f)
+                .link (env2, cut1, octaves (2.6f)).link (hit, cut1, octaves (1.2f)).macro (1, "Tone", { { cut1, octaves (3) } }).macro (2, "Squelch", { { res1, 0.27f } }).macro (3, "Dirt", { { drive1, 0.45f } }).macro (4, "Decay", { { decay2, 0.25f } }).mono (0.08f),
+            // Hold one note and it plays a line by itself
+            Make ("Litmus Test").loud (0.84f).wave (1, W::due, 0.5f, 1.0f).filter (1, F::low24, 400, 0.76f, 0.4f, 0.2f).env (1, 0, 0.5f, 1, 0.04f)
+                .lfo (1, bar, tune ({ 0, 0, 12, 0, 3, 0, 0, 10, 0, 12, 0, 7, 0, 3, -2, 0 }), false, true).link (lfo1, pitch1, bend (12)).lfo (2, sixteenth, falling, true, true).link (lfo2, cut1, octaves (2.4f)).lfo (3, bars2, round).link (lfo3, cut1, octaves (1.4f))
+                .macro (1, "Tone", { { cut1, octaves (2.4f) } }).macro (2, "Squelch", { { res1, 0.22f } }).macro (3, "Dirt", { { drive1, 0.45f } }).macro (4, "Square", { { pos1, 0.5f } }).mono(),
+        };
+    }
+
+    // Stabs, chords and leads for the same kinds of songs
+    std::vector<SynthPatch> club()
+    {
+        return {
+            Make ("Rave Receipt").loud (1.00f).wave (1, W::due, 0.5f, 0.95f).spread (1, 4, 16, 0.8f).wave (2, W::pulse, 0.25f, 0.5f, 12).filter (1, F::low24, 2600, 0.25f, 0.35f, 0.3f).env (1, 0, 0.3f, 0.1f, 0.12f).env (2, 0, 0.12f, 0, 0.08f)
+                .link (env2, cut1, octaves (2)).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (-2.4f) } }).macro (2, "Dirt", { { drive1, 0.5f } }).macro (3, "Detune", { { det1, 0.35f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.5f } })
+                .fx (E::saturator, { { 0, 7 }, { 1, 1 }, { 3, 0 } }).fx (E::reverb, { { 0, 1.4f }, { 1, 55 }, { 3, 300 }, { 6, 20 } }),
+            Make ("Hoover Damages").loud (1.00f).wave (1, W::pulse, 0.45f, 0.8f).spread (1, 5, 28, 0.8f).wave (2, W::due, 0.5f, 0.7f, -12).spread (2, 3, 18, 0.6f).filter (1, F::low, 4200, 0.15f, 0.35f, 0.2f).env (1, 0.01f, 0.5f, 0.9f, 0.18f).env (2, 0.02f, 0.18f, 0, 0.1f)
+                .lfo (1, eighth, round).link (lfo1, pos1, 0.4f).link (env2, pitch1, bend (7)).link (env2, pitch2, bend (7)).macro (1, "Tone", { { cut1, octaves (-2.2f) } }).macro (2, "Dirt", { { drive1, 0.5f } }).macro (3, "Swoop", { { decay2, 0.22f } }).macro (4, "Swarm", { { det1, 0.35f }, { det2, 0.35f } }).mono (0.09f)
+                .fx (E::chorus, { { 0, 0.8f }, { 1, 50 }, { 4, 40 } }).fx (E::reverb, { { 0, 1.5f }, { 1, 50 }, { 3, 300 }, { 6, 12 } }),
+            Make ("Bounce Back").loud (1.00f).wave (1, W::due, 0.5f, 0.8f).spread (1, 6, 15, 0.8f).wave (2, W::pulse, 0.05f, 0.55f).filter (1, F::low24, 5200, 0.1f, 0.25f, 0.3f).env (1, 0, 0.25f, 0.45f, 0.08f).env (2, 0, 0.045f, 0, 0.04f).env (3, 0, 0.12f, 0, 0.06f)
+                .link (env2, pitch1, bend (-5)).link (env2, pitch2, bend (-5)).link (env3, cut1, octaves (1.2f)).macro (1, "Tone", { { cut1, octaves (-2.6f) } }).macro (2, "Jump", { { decay2, 0.16f } }).macro (3, "Wide", { { det1, 0.35f } }).macro (4, "Pluck", { { sustain1, -0.45f }, { release1, 0.12f } }).mono (0.05f)
+                .fx (E::ott, { { 0, 25 }, { 3, 3 } }).fx (E::pingPong, { { 0, 3 }, { 1, 25 }, { 3, 500 }, { 5, 12 } }).fx (E::reverb, { { 0, 1.2f }, { 1, 50 }, { 3, 400 }, { 6, 15 } }),
+            Make ("Future Dividends").loud (0.95f).wave (1, W::due, 0.5f, 0.8f).spread (1, 6, 18, 0.9f).wave (2, W::due, 0.5f, 0.5f, 12).spread (2, 4, 14, 0.8f).filter (1, F::low24, 1300, 0.12f, 0.2f, 0.3f).env (1, 0, 0.35f, 0.3f, 0.15f).env (2, 0, 0.18f, 0.1f, 0.1f)
+                .link (env2, cut1, octaves (3)).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (2.4f) } }).macro (2, "Detune", { { det1, 0.3f }, { det2, 0.3f } }).macro (3, "Shine", { { level2, 0.4f } }).macro (4, "Length", { { decay1, 0.2f }, { sustain1, 0.55f } })
+                .fx (E::ott, { { 0, 25 }, { 3, 2 } }).fx (E::reverb, { { 0, 1.6f }, { 1, 60 }, { 3, 350 }, { 6, 18 } }),
+            Make ("Festival Pass").loud (0.72f).wave (1, W::due, 0.5f, 0.85f).spread (1, 8, 20, 0.9f).wave (2, W::due, 0.5f, 0.6f, 12).spread (2, 5, 16, 0.9f).filter (1, F::low, 9000, 0, 0.2f).env (1, 0.002f, 0.4f, 0.85f, 0.2f).env (2, 0, 0.03f, 0, 0.03f)
+                .link (env2, pitch1, bend (7)).macro (1, "Tone", { { cut1, octaves (-3) } }).macro (2, "Dirt", { { drive1, 0.5f } }).macro (3, "Swarm", { { det1, 0.35f }, { det2, 0.35f } }).macro (4, "Pluck", { { sustain1, -0.8f }, { decay1, -0.1f } })
+                .fx (E::saturator, { { 0, 5 }, { 1, 0 }, { 3, 0 } }).fx (E::reverb, { { 0, 2.2f }, { 1, 65 }, { 3, 350 }, { 6, 20 } }),
+            Make ("Uplifting Interest").loud (0.80f).wave (1, W::due, 0.5f, 0.8f).spread (1, 7, 17, 0.9f).wave (2, W::due, 0.9f, 0.4f, 12).filter (1, F::low24, 3400, 0.12f, 0.15f, 0.4f).env (1, 0.004f, 0.6f, 0.75f, 0.35f).env (2, 0, 0.3f, 0.2f, 0.25f)
+                .lfo (1, bars4, round).link (lfo1, cut1, octaves (1)).link (env2, cut1, octaves (1.2f)).macro (1, "Tone", { { cut1, octaves (-2.6f) } }).macro (2, "Detune", { { det1, 0.35f } }).macro (3, "Shine", { { level2, 0.4f } }).macro (4, "Pluck", { { sustain1, -0.75f }, { decay1, -0.15f } })
+                .fx (E::saturator, { { 0, 5 }, { 1, 0 }, { 3, 0 } }).fx (E::pingPong, { { 0, 5 }, { 1, 40 }, { 3, 400 }, { 5, 18 } }).fx (E::reverb, { { 0, 3 }, { 1, 75 }, { 3, 300 }, { 6, 22 } }),
+            Make ("Deep Chord Deposit").loud (1.00f).wave (1, W::due, 0.5f, 1.0f).spread (1, 2, 9, 0.6f).wave (2, W::due, 0.9f, 0.9f).filter (1, F::band, 900, 0.3f, 0.5f, 0.2f, 0.85f).env (1, 0.002f, 0.42f, 0, 0.2f).env (2, 0, 0.2f, 0, 0.12f)
+                .lfo (1, bars4, wander).link (lfo1, cut1, octaves (1)).link (env2, cut1, octaves (1.2f)).macro (1, "Tone", { { cut1, octaves (1.8f) } }).macro (2, "Squelch", { { res1, 0.4f } }).macro (3, "Dirt", { { drive1, 0.5f } }).macro (4, "Length", { { decay1, 0.22f }, { release1, 0.2f } })
+                .fx (E::saturator, { { 0, 12 }, { 1, 1 }, { 3, 2 } }).fx (E::pingPong, { { 0, 5 }, { 1, 60 }, { 3, 300 }, { 4, 3000 }, { 5, 26 } }).fx (E::reverb, { { 0, 3 }, { 1, 70 }, { 4, 4000 }, { 6, 20 } }),
+            Make ("Techno Invoice").loud (1.00f).wave (1, W::due, 0, 0.95f).warped (1, Warp::fm, 0.6f).wave (2, W::metal, 0.3f, 0.45f).filter (1, F::low24, 1800, 0.35f, 0.45f, 0.3f).env (1, 0, 0.2f, 0, 0.1f).env (2, 0, 0.09f, 0, 0.06f)
+                .link (env2, cut1, octaves (2)).link (env2, warp1, 0.3f).link (hit, cut1, octaves (1)).macro (1, "Tone", { { cut1, octaves (1.8f) } }).macro (2, "Metal", { { pos2, 0.5f }, { level2, 0.4f } }).macro (3, "Dirt", { { drive1, 0.45f } }).macro (4, "Length", { { decay1, 0.24f }, { release1, 0.15f } })
+                .fx (E::saturator, { { 0, 10 }, { 1, 2 }, { 3, -1 } }).fx (E::delay, { { 0, 5 }, { 1, 35 }, { 2, 400 }, { 4, 15 } }),
+            Make ("Eurodebt").loud (1.00f).wave (1, W::due, 0.5f, 0.85f).spread (1, 3, 11, 0.5f).wave (2, W::pulse, 0.2f, 0.6f, -12).filter (1, F::low24, 4200, 0.2f, 0.3f, 0.4f).env (1, 0, 0.3f, 0.5f, 0.09f).env (2, 0, 0.1f, 0, 0.06f)
+                .lfo (1, sixteenth, vibrato, true, true, 0.3f).link (lfo1, pitch1, bend (0.12f)).link (env2, cut1, octaves (1.5f)).macro (1, "Tone", { { cut1, octaves (-2.4f) } }).macro (2, "Dirt", { { drive1, 0.5f } }).macro (3, "Body", { { level2, 0.38f }, { pos2, 0.4f } }).macro (4, "Pluck", { { sustain1, -0.5f } }).mono (0.03f)
+                .fx (E::pingPong, { { 0, 5 }, { 1, 30 }, { 3, 400 }, { 5, 15 } }).fx (E::reverb, { { 0, 1.4f }, { 1, 50 }, { 3, 300 }, { 6, 15 } }),
+            Make ("Donk Tax").loud (1.00f).wave (1, W::due, 0, 1.0f).warped (1, Warp::fm, 0.5f).wave (2, W::due, 0, 0.85f, 12).warped (2, Warp::fm, 0.3f).filter (1, F::low, 6500, 0.05f, 0.3f, 0.3f).env (1, 0, 0.32f, 0, 0.06f).env (2, 0, 0.025f, 0, 0.02f).env (3, 0, 0.07f, 0, 0.04f)
+                .link (env2, pitch1, bend (24)).link (env2, pitch2, bend (12)).link (env3, warp1, 0.45f).link (hit, warp1, 0.15f).macro (1, "Tone", { { cut1, octaves (-2.8f) } }).macro (2, "Donk", { { decay2, 0.16f } }).macro (3, "Pipe", { { warp1, 0.45f }, { decay3, 0.15f } }).macro (4, "Length", { { decay1, 0.24f }, { release1, 0.15f } }).mono()
+                .fx (E::saturator, { { 0, 8 }, { 1, 0 }, { 3, 1 } }).fx (E::reverb, { { 0, 0.7f }, { 1, 35 }, { 3, 400 }, { 6, 12 } }),
+        };
+    }
+
     std::vector<SynthPatch> growls()
     {
         const auto talk = Points { { 0, 0.1f }, { 0.3f, 0.9f }, { 0.6f, 0.45f }, { 1, 0.1f } };
@@ -477,7 +637,6 @@ namespace
     // Each works dry as well as through its effects, which one button switches off
     std::vector<SynthPatch> riddim()
     {
-        using E = EffectType;
         const Points yoy { { 0, 0.02f }, { 0.35f, 0.95f }, { 0.6f, 0.8f }, { 1, 0.02f } }, chop { { 0, 1 }, { 0.45f, 0.75f }, { 0.7f, 0 }, { 1, 0 } }, dip { { 0, 1 }, { 0.5f, 0 }, { 1, 1 } },
                      snap { { 0, 1 }, { 0.2f, 0.45f }, { 1, 0 } };
         return {
@@ -537,7 +696,8 @@ namespace
 
 std::vector<PatchGroup> makePresets()
 {
-    return { { "808s and subs", subs() }, { "Basses", basses() }, { "Growls and wobbles", growls() }, { "Riddim", riddim() }, { "Leads", leads() }, { "Plucks", plucks() }, { "Keys", keys() },
+    return { { "808s and subs", subs() }, { "Basses", basses() }, { "House basses", houseBasses() }, { "Bass house", bassHouse() }, { "Future house and bounce", futureBasses() }, { "Acid", acid() },
+             { "Growls and wobbles", growls() }, { "Riddim", riddim() }, { "Leads", leads() }, { "Club stabs and leads", club() }, { "Plucks", plucks() }, { "Keys", keys() },
              { "Bells", bells() }, { "Pads", pads() }, { "Strings and brass", stringsAndBrass() }, { "Arps and rhythms", rhythms() }, { "Risers, hits and noise", effects() } };
 }
 
