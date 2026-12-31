@@ -1,0 +1,47 @@
+# Builds the Windows app and runs every test. The app is at the bottom of each run's page, ready to download.
+name: Windows build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test
+        shell: pwsh
+        run: ./build.ps1
+
+      # The same folder as the last release, with the new app and drums in it
+      - name: Pack
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $built = "$env:USERPROFILE\.deadbeat-dev\build\Deadbeat_artefacts\Release\Deadbeat.exe"
+          if (-not (Test-Path $built)) { throw 'The app was not built.' }
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern Deadbeat-DAW-Windows.zip
+          if ($LASTEXITCODE) { throw 'The last release could not be downloaded.' }
+          Expand-Archive Deadbeat-DAW-Windows.zip -DestinationPath pack
+          Copy-Item $built 'pack\Deadbeat DAW\Deadbeat.exe' -Force
+          Copy-Item 'Deadbeat Drums' 'pack\Deadbeat DAW' -Recurse -Force
+
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: Deadbeat-DAW-Windows
+          path: pack
+          if-no-files-found: error
